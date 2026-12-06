@@ -1,0 +1,44 @@
+# Changelog
+
+## 0.2.2
+
+Hardening, safer discovery, and examples that actually run.
+
+### Security and robustness
+
+- Strip control characters from spec text before it reaches the terminal or TUI paint path
+- Print `init` MCP config with `<…>` placeholders for auth/extra headers — real token values are never echoed
+- Quote paths and args in printed shell commands (spaces, backslashes, etc.)
+- Treat `-H Authorization` as case-insensitive so it correctly wins over `SWAGGER_LOOKUP_AUTH`
+- During Swagger UI discovery, send auth headers only to the docs page’s own origin
+- Cap discovery probe timeouts so dead candidate URLs cannot stall for minutes
+- Cache under a per-user `0700` temp dir with `0600` files; refuse a cache folder that isn’t ours
+- Snapshot the fetched spec before `prepare()` so a cached Swagger 2.0 reload keeps parameter types
+- Track `$ref` cycles by full JSON Pointer so `headers/X` and `schemas/X` are not treated as one node
+- Sync: never delete someone else’s `INDEX.md` / `endpoints/` / `schemas/` even with `--force`; case-insensitive clash check on macOS/Windows
+- Coerce non-string YAML tags / summaries / operationIds to strings so they don’t crash search or rendering
+- MCP tools registered with read-only annotations
+- Check for an interactive TTY before fetching when opening the terminal browser
+
+### Display
+
+- Terminal width accounts for CJK, emoji, and combining marks (`strWidth` / safer `fit` + `wrap`)
+- Clamp TUI scroll when several keys arrive in one stdin chunk
+
+### Discovery and docs
+
+- Discover Petstore-style `swagger-initializer.js` pages (`url: definitionURL` + absolute spec URLs in the same file)
+- Prefer same-host candidates; add common paths like `/v2/swagger.json` and `/api/v3/openapi.json`
+- Clearer errors when a host does not resolve (e.g. placeholder example domains)
+- README, usage guide, and CLI help use live Petstore URLs instead of fake `api.example.com` hosts
+- Sync writes `schemas/_INDEX.md` mapping real schema names to slugged filenames
+
+## 0.2.1
+
+- Rewrote the npm package README for install, MCP, CLI, and options
+- First staged release under `@dinesh-katariya/swagger-lookup` with the public docs page content
+
+## 0.2.0
+
+- Initial public release: CLI, MCP server, sync, audit, and terminal browser
+- OpenAPI 3.0 / 3.1 and Swagger 2.0 support

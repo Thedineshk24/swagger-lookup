@@ -142,6 +142,10 @@ Or set `SWAGGER_LOOKUP_AUTH` to the Authorization header value. Prefer env vars 
 - One spec per MCP server. For several APIs, add several servers with different names.
 - Results are only as good as the spec — run `audit` to see the gaps.
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 [MIT](LICENSE)
