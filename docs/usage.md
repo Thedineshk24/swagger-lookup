@@ -126,7 +126,7 @@ npx @dinesh-katariya/swagger-lookup show ./openapi.yaml GET /pets/{id} --depth 1
 
 the method is optional when you pass a path. if several methods share that path, you get the first one and the error text lists the others when the method you asked for does not exist.
 
-the readable view shows the summary, auth, parameters, request body, and each response with its fields. `--depth` sets how many levels of nested schemas are inlined. leave it out and the tool inlines as far as it can while staying under about 40KB. deeper schemas stay as `{"$ref": "Name"}`, with a note telling you to look that name up.
+the readable view shows the summary, auth, parameters, request body, and each response with its fields. `--depth` sets how many levels of nested schemas are inlined. leave it out and the tool keeps the output under about 40KB: a schema already shown in full comes back as `{"$ref": "Name"}` the next time, deeper `$ref`s stay as `{"$ref": "Name"}`, and deep inline objects that still don’t fit are shortened to `{"x-cut": "N fields: …"}`. an `x-note` says which of these happened. a schema that is identical under several media types is shown once, the others say `{"x-same-as": "application/json"}`.
 
 ### show one schema
 

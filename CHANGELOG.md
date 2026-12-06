@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4
+
+- `get_endpoint` / `get_schema` (and `show`, `sync`) now really stay under the ~40KB budget, even when the bulk is an inline schema rather than a `$ref`. Repeated named schemas are shown once, then as `{"$ref": "Name"}`; deep inline objects that still don’t fit become `{"x-cut": "N fields: …"}`. The `x-note` only appears when something was actually left out, and says what
+- A schema that is identical under several media types (`application/json`, `application/xml`, …) is shown once; the others say `{"x-same-as": "application/json"}`
+- MCP: JSON results are compact (no indentation), so the same detail costs fewer tokens
+- MCP: “not found” results from `get_endpoint`, `get_schema` and `list_endpoints`, and a failed `reload_spec`, are flagged `isError`
+- MCP: the server starts even when the spec can’t be loaded. Tools return the load error and try again on the next call, instead of the client only showing the server as failed. Startup no longer waits for the spec
+
 ## 0.2.3
 
 - Include `CHANGELOG.md` in the published package

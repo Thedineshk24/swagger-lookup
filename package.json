@@ -1,6 +1,6 @@
 {
   "name": "@dinesh-katariya/swagger-lookup",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "let your coding agent look things up in a swagger / openapi spec instead of asking the backend team. mcp server + cli.",
   "type": "module",
   "bin": {

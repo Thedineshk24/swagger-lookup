@@ -455,14 +455,141 @@ function compact(node) {
   return out;
 }
 
-const NOTE = 'some schemas are shown as {"$ref": "Name"} to keep this small. look them up by name.';
+const NOTE_SEEN = 'a schema that appears more than once is shown once, later as {"$ref": "Name"}.';
+const NOTE_REFS = 'some schemas are shown as {"$ref": "Name"} to keep this small. look them up by name.';
+const NOTE_CUT = 'objects with "x-cut" were shortened to fit. named ones (x-schema) can be looked up by name.';
 
-// inline as deep as possible while staying under a size budget, so one endpoint never floods the agent's context
-function fit(build, maxDepth, maxBytes) {
-  for (let d = maxDepth; ; d--) {
-    const out = build(d);
-    if (d === 0 || JSON.stringify(out).length <= maxBytes) return d < maxDepth ? { ...out, "x-note": NOTE } : out;
+const isObj = (n) => !!n && typeof n === "object" && !Array.isArray(n);
+const size = (o) => JSON.stringify(o).length;
+
+// the same schema under application/json, application/xml, ... is shown once. json keeps the full copy,
+// because that's the one people (and pretty.js) read first
+function mergeMediaTypes(content) {
+  if (!isObj(content)) return content;
+  const types = Object.keys(content);
+  if (types.length < 2) return content;
+  const json = (t) => /json/i.test(t);
+  const firstOf = new Map();
+  for (const t of [...types.filter(json), ...types.filter((t) => !json(t))]) {
+    if (!isObj(content[t]) || content[t].schema === undefined) continue;
+    const k = JSON.stringify(content[t]);
+    if (!firstOf.has(k)) firstOf.set(k, t);
   }
+  const out = {};
+  for (const t of types) {
+    const first = isObj(content[t]) && content[t].schema !== undefined ? firstOf.get(JSON.stringify(content[t])) : t;
+    out[t] = first === t ? content[t] : { "x-same-as": first };
+  }
+  return out;
+}
+
+function mergeAllMediaTypes(d) {
+  if (isObj(d.requestBody?.content)) d.requestBody = { ...d.requestBody, content: mergeMediaTypes(d.requestBody.content) };
+  if (isObj(d.responses)) {
+    for (const [code, r] of Object.entries(d.responses)) {
+      if (isObj(r?.content)) d.responses[code] = { ...r, content: mergeMediaTypes(r.content) };
+    }
+  }
+  return d;
+}
+
+// a named schema inlined again with the exact same content becomes {"$ref": "Name"} after the first time.
+// small ones stay inline: replacing them saves little and reads worse
+function dedupeNamed(node, seen, hit) {
+  if (Array.isArray(node)) return node.map((n) => dedupeNamed(n, seen, hit));
+  if (!isObj(node)) return node;
+  if (typeof node["x-schema"] === "string") {
+    const k = JSON.stringify(node);
+    if (k.length > 200) {
+      if (seen.has(k)) {
+        hit.n++;
+        return { $ref: node["x-schema"] };
+      }
+      seen.add(k);
+    }
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(node)) out[k] = dedupeNamed(v, seen, hit);
+  return out;
+}
+
+const KID_KEYS = ["items", "additionalProperties", "not", "contains"];
+const LIST_KEYS = ["allOf", "oneOf", "anyOf", "prefixItems"];
+const hasNested = (s) =>
+  isObj(s.properties) || isObj(s.items) || isObj(s.additionalProperties) || LIST_KEYS.some((k) => Array.isArray(s[k]));
+
+// a deep inline schema reduced to its name, type and field names
+function shorten(s) {
+  const names = isObj(s.properties) ? Object.keys(s.properties) : [];
+  if (!names.length && isObj(s.items)) return compact({ "x-schema": s["x-schema"], type: "array", items: shorten(s.items) });
+  const list = LIST_KEYS.find((k) => Array.isArray(s[k]));
+  const what = names.length
+    ? `${names.length} fields: ${names.slice(0, 40).join(", ")}${names.length > 40 ? ", …" : ""}`
+    : list
+      ? `${list} ${s[list].length} schemas`
+      : "nested schema";
+  return compact({ "x-schema": s["x-schema"], type: s.type ?? (names.length ? "object" : undefined), "x-cut": what });
+}
+
+// shorten every nested schema deeper than maxLevel. -1 shortens the top-level schemas too
+function pruneSchema(s, maxLevel, level, hit) {
+  if (!isObj(s) || s["x-cut"]) return s;
+  if (level > maxLevel && hasNested(s)) {
+    hit.n++;
+    return shorten(s);
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(s)) {
+    if (k === "properties" && isObj(v)) {
+      out[k] = Object.fromEntries(Object.entries(v).map(([p, ps]) => [p, pruneSchema(ps, maxLevel, level + 1, hit)]));
+    } else if (KID_KEYS.includes(k) && isObj(v)) out[k] = pruneSchema(v, maxLevel, level + 1, hit);
+    else if (LIST_KEYS.includes(k) && Array.isArray(v)) out[k] = v.map((x) => pruneSchema(x, maxLevel, level + 1, hit));
+    else out[k] = v;
+  }
+  return out;
+}
+
+// walk an endpoint detail and prune every schema in it (parameters, bodies, responses, headers)
+function pruneDetail(node, maxLevel, hit, key) {
+  if (key === "schema" && isObj(node)) return pruneSchema(node, maxLevel, 0, hit);
+  if (Array.isArray(node)) return node.map((n) => pruneDetail(n, maxLevel, hit));
+  if (!isObj(node)) return node;
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, pruneDetail(v, maxLevel, hit, k)]));
+}
+
+/**
+ * keep one endpoint or schema under maxBytes of compact json, so it never floods the agent's context.
+ * repeated schemas are dropped first (nothing is lost). then two ways to cut: inline fewer $refs, and
+ * shorten deep inline objects. which one helps depends on the spec, so try the combinations and keep
+ * the biggest result that fits: that's the one that kept the most.
+ */
+function fit(build, maxDepth, maxBytes, prune) {
+  const full = build(maxDepth);
+  const fullSize = size(full);
+  if (fullSize <= maxBytes) return full;
+
+  const room = maxBytes - 300; // the x-note counts too
+  let best = null;
+  for (let d = maxDepth; d >= 0; d--) {
+    const raw = d === maxDepth ? full : build(d);
+    const refsCut = d < maxDepth && size(raw) !== fullSize;
+    const seen = { n: 0 };
+    let out = dedupeNamed(raw, new Set(), seen);
+    let cut = false;
+    for (let level = 6; level >= -1 && size(out) > room; level--) {
+      const hit = { n: 0 };
+      const next = prune(out, level, hit);
+      if (hit.n) [out, cut] = [next, true];
+    }
+    const n = size(out);
+    // past the budget, the smallest wins; within it, the biggest
+    const better = !best || (n <= room ? best.n > room || n > best.n : best.n > room && n < best.n);
+    if (better) best = { out, n, deduped: seen.n > 0, refsCut, cut };
+    if (n <= room && !cut) break; // fewer $refs inlined from here on: only less detail
+  }
+
+  const note = [best.deduped && NOTE_SEEN, best.refsCut && NOTE_REFS, best.cut && NOTE_CUT].filter(Boolean).join(" ");
+  return note ? { ...best.out, "x-note": note } : best.out;
 }
 
 /** full detail for one operation. pass `depth` to force how deep schemas are inlined. */
@@ -470,7 +597,7 @@ export function operationDetail(spec, entry, { depth, maxBytes = 40_000 } = {}) 
   const { op } = entry;
   const security = op.security ?? spec.security;
   const build = (d) =>
-    compact({
+    mergeAllMediaTypes(compact({
       method: entry.method,
       path: entry.path,
       tag: entry.tag,
@@ -482,15 +609,17 @@ export function operationDetail(spec, entry, { depth, maxBytes = 40_000 } = {}) 
       parameters: op.parameters?.length ? resolve(spec, op.parameters, d) : undefined,
       requestBody: resolve(spec, op.requestBody, d),
       responses: resolve(spec, op.responses, d),
-    });
-  return depth === undefined ? fit(build, 3, maxBytes) : build(depth);
+    }));
+  return depth === undefined ? fit(build, 3, maxBytes, pruneDetail) : build(depth);
 }
 
 /** one schema by exact name, with nested schemas inlined */
 export function schemaDetail(spec, name, { depth, maxBytes = 40_000 } = {}) {
   const def = schemaDefs(spec)[name];
   const build = (d) => ({ "x-schema": name, ...compact(resolve(spec, def, d, new Set([schemaRefKey(spec, name)]))) });
-  return depth === undefined ? fit(build, 2, maxBytes) : build(depth);
+  // the top-level schema itself is the thing asked for, so it is never shortened away
+  const prune = (s, level, hit) => pruneSchema(s, Math.max(level, 0), 0, hit);
+  return depth === undefined ? fit(build, 2, maxBytes, prune) : build(depth);
 }
 
 export const schemaDefs = (spec) => spec.components?.schemas || spec.definitions || {};

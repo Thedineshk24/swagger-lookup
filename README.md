@@ -70,11 +70,11 @@ On Windows use `cmd /c npx` instead of `npx`. For Cursor / VS Code, run `init` a
 | `api_overview` | title, base URL, auth, tags with counts |
 | `search_endpoints` | find endpoints by words (one line each) |
 | `list_endpoints` | every endpoint in one tag |
-| `get_endpoint` | params, body, responses (schemas inlined, size-capped) |
+| `get_endpoint` | params, body, responses (kept under ~40KB) |
 | `get_schema` | one model by name |
 | `reload_spec` | fetch again after a backend deploy |
 
-Huge nested schemas come back as `{"$ref": "Name"}` so the agent can fetch them on demand.
+Responses stay small: a schema already shown in full comes back as `{"$ref": "Name"}` next time, duplicate media types as `{"x-same-as": "…"}`, and deep inline objects that still don’t fit as `{"x-cut": "N fields: …"}`. JSON from the MCP tools is compact (no indentation). If the spec URL is down at startup, the server still starts and tools explain the error / retry on the next call.
 
 Add this to `CLAUDE.md` / `AGENTS.md` (swap `petstore` for the name you used in `init`):
 

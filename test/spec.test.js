@@ -96,7 +96,8 @@ test("big schemas are cut down to fit, small ones are inlined fully", async () =
   const o = find(listOperations(spec), "POST", "/pet");
   assert.equal(operationDetail(spec, o)["x-note"], undefined);
   const tiny = operationDetail(spec, o, { maxBytes: 1500 });
-  assert.match(tiny["x-note"], /look them up by name/);
+  assert.match(tiny["x-note"], /look(ed)? up by name/);
+  assert.ok(JSON.stringify(tiny).length <= 1500, "the note counts toward the budget");
   assert.ok(JSON.stringify(tiny).length < JSON.stringify(operationDetail(spec, o)).length);
   assert.equal(listOperations(await load("petstore-v2.json"))[0].tag, "pets", "untagged specs are grouped by path");
 });
@@ -394,5 +395,118 @@ test("mcp server: every tool answers", async () => {
     assert.match(await call("reload_spec"), /reloaded: 3 endpoints/);
   } finally {
     await client.close();
+  }
+});
+
+// a spec with one endpoint whose body is a big inline schema (no $refs to collapse) and five error
+// responses that all inline the same named Error schema
+function bigInlineSpec() {
+  const obj = (n, depth) =>
+    depth === 0
+      ? { type: "string", description: "a field with a fairly long description so the schema adds up quickly" }
+      : { type: "object", properties: Object.fromEntries(Array.from({ length: n }, (_, i) => [`field${i}`, obj(n, depth - 1)])) };
+  const error = { $ref: "#/components/schemas/Error" };
+  const errorResponse = (d) => ({ description: d, content: { "application/json": { schema: error } } });
+  return {
+    openapi: "3.0.3",
+    info: { title: "big", version: "1" },
+    paths: {
+      "/things": {
+        post: {
+          requestBody: { content: { "application/json": { schema: obj(8, 3) } } },
+          responses: {
+            200: { description: "ok", content: { "application/json": { schema: obj(8, 3) } } },
+            ...Object.fromEntries(["400", "401", "403", "404", "422"].map((c) => [c, errorResponse(`error ${c}`)])),
+          },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        Error: {
+          type: "object",
+          properties: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`detail${i}`, { type: "string", description: "explains what went wrong" }])),
+        },
+      },
+    },
+  };
+}
+
+test("the size budget holds even when the big part is inline, not a $ref", async () => {
+  const dir = await tmp();
+  const file = path.join(dir, "big.json");
+  await fs.writeFile(file, JSON.stringify(bigInlineSpec()));
+  const spec = (await loadSpec(file)).spec;
+  const o = listOperations(spec)[0];
+  const full = operationDetail(spec, o, { depth: 3 });
+  assert.ok(JSON.stringify(full).length > 40_000, "fixture must be over the default budget");
+
+  const d = operationDetail(spec, o);
+  assert.ok(JSON.stringify(d).length <= 40_000, `got ${JSON.stringify(d).length} chars`);
+  assert.match(d["x-note"], /x-cut/);
+  assert.match(JSON.stringify(d), /"x-cut":"8 fields: field0, field1/);
+  // repeated error schema: shown once, then by name
+  assert.equal(d.responses["400"].content["application/json"].schema["x-schema"], "Error");
+  assert.deepEqual(d.responses["401"].content["application/json"].schema, { $ref: "Error" });
+  assert.match(d["x-note"], /appears more than once/);
+
+  // a tighter budget is still respected
+  assert.ok(JSON.stringify(operationDetail(spec, o, { maxBytes: 5_000 })).length <= 5_000);
+  // an explicit depth means "show me all of it"
+  assert.deepEqual(operationDetail(spec, o, { depth: 3 }), full);
+  await fs.rm(dir, { recursive: true });
+});
+
+test("a schema repeated under several media types is shown once, json first", async () => {
+  const spec = await load("petstore-full-v3.yaml");
+  const d = operationDetail(spec, find(listOperations(spec), "GET", "/pet/findByStatus"));
+  const content = d.responses["200"].content;
+  assert.equal(content["application/json"].schema.items["x-schema"], "Pet");
+  assert.deepEqual(content["application/xml"], { "x-same-as": "application/json" });
+  assert.equal(d["x-note"], undefined, "merging media types loses nothing, so no note");
+});
+
+test("mcp server: failed lookups are errors", async () => {
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: "node", args: [cli, "mcp", fx("sample-aspnet.json")] }));
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  try {
+    assert.equal((await call("get_endpoint", { method: "GET", path: "/nope" })).isError, true);
+    assert.equal((await call("get_endpoint", { method: "DELETE", path: "/api/Article/{id}" })).isError, true);
+    assert.equal((await call("get_schema", { name: "Nope" })).isError, true);
+    assert.equal((await call("list_endpoints", { tag: "nope" })).isError, true);
+    const ok = await call("get_endpoint", { method: "GET", path: "/api/Article/{id}" });
+    assert.ok(!ok.isError);
+    assert.ok(!ok.content[0].text.includes("\n"), "json for the agent is compact");
+    // an empty search is an answer, not an error
+    assert.ok(!(await call("search_endpoints", { query: "zzzqqq" })).isError);
+  } finally {
+    await client.close();
+  }
+});
+
+test("mcp server: starts when the spec can't load, explains why, and recovers", async () => {
+  const json = await fs.readFile(fx("sample-aspnet.json"), "utf8");
+  const routes = {};
+  const s = await serve(routes);
+  const route = `/later-${Date.now()}.json`; // unique, so no cached copy from an earlier run can stand in
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(new StdioClientTransport({ command: "node", args: [cli, "mcp", s.url + route], stderr: "ignore" }));
+  try {
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    assert.ok(names.includes("api_overview"), "server is up and lists its tools");
+    const down = await client.callTool({ name: "api_overview", arguments: {} });
+    assert.equal(down.isError, true);
+    assert.match(down.content[0].text, /could not load the api spec: .*HTTP 404/);
+    assert.equal((await client.callTool({ name: "reload_spec", arguments: {} })).isError, true);
+
+    // the backend comes up: the next call just works
+    routes[route] = { body: json };
+    const up = await client.callTool({ name: "api_overview", arguments: {} });
+    assert.ok(!up.isError);
+    assert.match(up.content[0].text, /Article \(2\)/);
+  } finally {
+    await client.close();
+    await s.close();
   }
 });
