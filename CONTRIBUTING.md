@@ -11,9 +11,10 @@ git clone https://github.com/Thedineshk24/swagger-lookup.git
 cd swagger-lookup
 npm install
 npm test
+npm run build
 ```
 
-`npm test` runs the node test runner (`node --test`) over `test/`. there is no separate build step. the cli is `src/cli.js`.
+`npm test` runs vitest over `test/`. `npm run build` runs the tests and a dry-run pack. there is no compile step; the cli is `src/cli.js`. to publish a release: bump the version in `package.json`, commit, then `npm run publish:npm`.
 
 to try it on a fixture:
 

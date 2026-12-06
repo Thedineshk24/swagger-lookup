@@ -17,8 +17,11 @@
     "node": ">=18.3"
   },
   "scripts": {
-    "test": "node --test",
-    "prepublishOnly": "npm test"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build": "node scripts/build.mjs",
+    "publish:npm": "node scripts/publish.mjs",
+    "prepublishOnly": "npm run build"
   },
   "keywords": [
     "openapi",
@@ -45,5 +48,8 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "js-yaml": "^5.5.0",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.7"
   }
 }

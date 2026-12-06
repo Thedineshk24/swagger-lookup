@@ -100,7 +100,13 @@ npx swagger-lookup audit  <spec>                   # documentation gaps
 
 ## contributing
 
-see [CONTRIBUTING.md](CONTRIBUTING.md). `npm install` then `npm test`.
+see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+```bash
+npm install
+npm test
+npm run build
+```
 
 ## license
 
