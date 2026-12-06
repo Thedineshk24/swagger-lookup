@@ -9,6 +9,13 @@ const METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "tr
 
 export const isUrl = (s) => /^https?:\/\//i.test(s);
 
+/**
+ * spec text is untrusted: drop control characters (ESC, CR, tab, C1, ...) before it reaches a terminal,
+ * so a spec can't inject escape sequences or garble the screen. `keepNewlines` leaves \n for multi-line text.
+ */
+export const stripControl = (s, { keepNewlines = false } = {}) =>
+  String(s).replace(keepNewlines ? /[\x00-\x09\x0b-\x1f\x7f-\x9f]/g : /[\x00-\x1f\x7f-\x9f]/g, "");
+
 // ---------- loading ----------
 
 function parseText(text) {
@@ -20,19 +27,28 @@ function parseText(text) {
 const looksLikeSpec = (d) =>
   !!d && typeof d === "object" && (d.openapi || d.swagger) && d.paths && typeof d.paths === "object";
 
-async function fetchText(url, headers) {
-  const res = await fetch(url, {
-    headers: { accept: "application/json, application/yaml, text/yaml, */*", ...headers },
-    signal: AbortSignal.timeout(30_000),
-    redirect: "follow",
-  });
+async function fetchText(url, headers, timeout = 30_000) {
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { accept: "application/json, application/yaml, text/yaml, */*", ...headers },
+      signal: AbortSignal.timeout(timeout),
+      redirect: "follow",
+    });
+  } catch (err) {
+    const why = err.cause?.code || err.cause?.message || err.message;
+    if (/ENOTFOUND|getaddrinfo|Failed to lookup|Name or service not known/i.test(String(why))) {
+      throw new Error(`could not resolve the host (${why}). check the url and your network connection`);
+    }
+    throw new Error(`network error (${why})`);
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.text();
 }
 
-async function tryParseUrl(url, headers) {
+async function tryParseUrl(url, headers, timeout) {
   try {
-    return parseText(await fetchText(url, headers));
+    return parseText(await fetchText(url, headers, timeout));
   } catch {
     return null;
   }
@@ -44,7 +60,9 @@ const COMMON_PATHS = [
   "/v3/api-docs", // spring (springdoc)
   "/openapi.json", // fastapi
   "/swagger.json",
+  "/v2/swagger.json", // swagger petstore and many hand-rolled uis
   "/v2/api-docs", // spring (springfox)
+  "/api/v3/openapi.json", // swagger petstore 3
   "/api-docs",
   "/api-json", // nestjs
   "/swagger/doc.json", // go (swag)
@@ -53,26 +71,71 @@ const COMMON_PATHS = [
   "/api/schema/", // django (drf-spectacular)
 ];
 
+const looksLikeSpecUrl = (u) =>
+  /\.(json|ya?ml)(\?|$)/i.test(u) || /\/(openapi|swagger|api-docs|api-json)(\/|\?|$)/i.test(u);
+
+const isAssetUrl = (u) => /\.(js|css|png|svg|html?|ico)(\?|$)/i.test(u) || /\/validator(\?|$)/i.test(u);
+
 // given a swagger ui page, find the spec it loads
 async function discover(pageUrl, html, headers) {
+  const page = new URL(pageUrl);
+  // the page may point anywhere: only its own origin gets the user's auth headers
+  const headersFor = (u) => {
+    try {
+      return new URL(u).origin === page.origin ? headers : {};
+    } catch {
+      return {};
+    }
+  };
+  // a guess that doesn't answer fast is not the spec. keep a page full of dead links from stalling for minutes
+  const PROBE_TIMEOUT = 10_000;
+  const MAX_OTHER_HOST = 4;
   const found = [];
   const scan = (text) => {
     for (const re of [/["']?(?:url|configUrl)["']?\s*:\s*["']([^"']+)["']/g, /\\"url\\"\s*:\s*\\"([^"\\]+)\\"/g]) {
       for (const m of text.matchAll(re)) found.push(m[1]);
+    }
+    // petstore and similar: url: definitionURL where the real links are string constants elsewhere
+    // stop at , and = so host=url maps in one template string split into separate candidates
+    for (const m of text.matchAll(/https?:\/\/[^\s"'`<>\\,=]+/g)) {
+      const u = m[0].replace(/[),;]+$/, "");
+      if (looksLikeSpecUrl(u) && !isAssetUrl(u)) found.push(u);
     }
   };
   scan(html);
   // newer swagger-ui keeps its config in a separate script
   for (const m of html.matchAll(/<script[^>]+src=["']([^"']*(?:initializer|config)[^"']*)["']/gi)) {
     try {
-      scan(await fetchText(new URL(m[1], pageUrl).href, headers));
+      const src = new URL(m[1], pageUrl).href;
+      scan(await fetchText(src, headersFor(src), PROBE_TIMEOUT));
     } catch {}
   }
 
-  const page = new URL(pageUrl);
+  const resolved = found
+    .filter((c) => !isAssetUrl(c))
+    .map((c) => {
+      try {
+        return new URL(c, pageUrl).href;
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  // prefer a spec on the same host as the docs page (petstore initializer lists many hosts)
+  const sameHost = resolved.filter((u) => {
+    try {
+      return new URL(u).host === page.host;
+    } catch {
+      return false;
+    }
+  });
+  const otherHost = [...new Set(resolved.filter((u) => !sameHost.includes(u)))].slice(0, MAX_OTHER_HOST);
+  // nestjs: /api -> /api-json. only for a real path, or "https://host/" would become "https://host-json"
+  const base = page.pathname.replace(/\/(index\.html?)?$/, "");
   const candidates = [
-    ...found.filter((c) => !/\.(js|css|png|svg|html?|ico)(\?|$)/i.test(c)).map((c) => new URL(c, pageUrl).href),
-    pageUrl.replace(/\/(index\.html?)?$/, "") + "-json", // nestjs: /api -> /api-json
+    ...sameHost,
+    ...otherHost,
+    ...(base ? [page.origin + base + "-json"] : []),
     ...COMMON_PATHS.map((p) => page.origin + p),
   ];
 
@@ -80,13 +143,18 @@ async function discover(pageUrl, html, headers) {
   for (const url of candidates) {
     if (tried.has(url) || tried.size >= 24) continue;
     tried.add(url);
-    let doc = await tryParseUrl(url, headers);
+    let doc = await tryParseUrl(url, headersFor(url), PROBE_TIMEOUT);
     // a swagger-config document that points at the real spec(s)
     if (doc && !looksLikeSpec(doc) && typeof doc === "object") {
       const next = doc.urls?.[0]?.url || doc.url;
-      if (next) {
-        const nextUrl = new URL(next, url).href;
-        doc = await tryParseUrl(nextUrl, headers);
+      if (typeof next === "string" && next) {
+        let nextUrl;
+        try {
+          nextUrl = new URL(next, url).href;
+        } catch {
+          continue;
+        }
+        doc = await tryParseUrl(nextUrl, headersFor(nextUrl), PROBE_TIMEOUT);
         if (looksLikeSpec(doc)) return { doc, url: nextUrl };
       }
       continue;
@@ -96,8 +164,16 @@ async function discover(pageUrl, html, headers) {
   return null;
 }
 
-const cacheFile = (source) =>
-  path.join(os.tmpdir(), "swagger-lookup", crypto.createHash("sha1").update(source).digest("hex") + ".json");
+// one private folder per user: /tmp is shared on linux, and a cached spec may come from a private, auth-only url.
+// if the folder exists but isn't ours (someone created it first), don't read or write it.
+async function cacheFile(source, { create = false } = {}) {
+  const uid = process.getuid?.();
+  const dir = path.join(os.tmpdir(), `swagger-lookup-${uid ?? os.userInfo().username}`);
+  if (create) await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const st = await fs.lstat(dir);
+  if (!st.isDirectory() || (uid !== undefined && st.uid !== uid)) throw new Error("cache folder is not ours");
+  return path.join(dir, crypto.createHash("sha1").update(source).digest("hex") + ".json");
+}
 
 /**
  * load a spec from a url (raw spec or a swagger ui page) or a local json/yaml file.
@@ -124,15 +200,17 @@ export async function loadSpec(source, { headers = {}, cacheFallback = false } =
         doc = hit.doc;
         resolved = hit.url;
       }
-      // remember the last good copy so the mcp server can start offline
-      const file = cacheFile(source);
-      fs.mkdir(path.dirname(file), { recursive: true })
-        .then(() => fs.writeFile(file, JSON.stringify({ resolved, doc })))
+      // remember the last good copy so the mcp server can start offline.
+      // serialize now: prepare() below rewrites the doc, and a prepared swagger 2.0 doc can't be prepared twice
+      const snapshot = JSON.stringify({ resolved, doc });
+      cacheFile(source, { create: true })
+        .then((file) => fs.writeFile(file, snapshot, { mode: 0o600 }))
         .catch(() => {});
     } catch (err) {
       if (!cacheFallback) throw new Error(`could not load ${source}: ${err.message}`);
       try {
-        const cached = JSON.parse(await fs.readFile(cacheFile(source), "utf8"));
+        const cached = JSON.parse(await fs.readFile(await cacheFile(source), "utf8"));
+        if (!looksLikeSpec(cached.doc)) throw new Error("bad cache");
         doc = cached.doc;
         resolved = cached.resolved;
         fromCache = true;
@@ -160,14 +238,28 @@ export async function loadSpec(source, { headers = {}, cacheFallback = false } =
 
 // ---------- normalizing ----------
 
-const refName = (ref) => decodeURIComponent(ref.split("/").pop());
+// one json pointer segment: url-decoded (when valid), then ~1 -> / and ~0 -> ~
+const unescapeSegment = (k) => {
+  let s = k;
+  try {
+    s = decodeURIComponent(k);
+  } catch {}
+  return s.replace(/~1/g, "/").replace(/~0/g, "~");
+};
+
+const refName = (ref) => unescapeSegment(ref.split("/").pop());
+
+// identity of a local $ref for cycle tracking: the whole decoded pointer, not just the last name,
+// so components/responses/Pet and components/schemas/Pet are not mistaken for each other
+const refKey = (ref) => ref.slice(2).split("/").map(unescapeSegment).join("\0");
+const schemaRefKey = (spec, name) => (spec.components?.schemas ? ["components", "schemas", name] : ["definitions", name]).join("\0");
 
 function lookupRef(spec, ref) {
   if (!ref.startsWith("#/")) return undefined; // external file/url refs are not followed
   return ref
     .slice(2)
     .split("/")
-    .reduce((o, k) => (o ? o[decodeURIComponent(k).replace(/~1/g, "/").replace(/~0/g, "~")] : undefined), spec);
+    .reduce((o, k) => (o && typeof o === "object" ? o[unescapeSegment(k)] : undefined), spec);
 }
 
 // follow a top-level $ref one step (parameters, responses, request bodies)
@@ -272,10 +364,11 @@ export function resolve(spec, node, depth = 3, seen = new Set()) {
     const { $ref, ...siblings } = node;
     if (!$ref.startsWith("#/")) return { $ref, external: true, ...siblings };
     const name = refName($ref);
-    if (depth <= 0 || seen.has(name)) return { $ref: name, ...siblings };
+    const key = refKey($ref);
+    if (depth <= 0 || seen.has(key)) return { $ref: name, ...siblings };
     const target = lookupRef(spec, $ref);
     if (!target) return { $ref: name, unresolved: true, ...siblings };
-    const next = new Set(seen).add(name);
+    const next = new Set(seen).add(key);
     return { "x-schema": name, ...resolve(spec, target, depth - 1, next), ...resolve(spec, siblings, depth, seen) };
   }
   const out = {};
@@ -330,12 +423,15 @@ export function listOperations(spec) {
       if (!op || typeof op !== "object") continue;
       const codes = Object.keys(op.responses || {});
       const ok = codes.find((c) => /^2/.test(c)) || codes.find((c) => c === "default");
+      // yaml turns tags like 2024 or yes into numbers / booleans; everything downstream expects strings
+      const tag = op.tags?.[0];
+      const summary = op.summary || op.description;
       ops.push({
         method: method.toUpperCase(),
         path: p,
-        tag: op.tags?.[0] || groupFromPath(p),
-        operationId: op.operationId || null,
-        summary: op.summary || op.description || null,
+        tag: tag !== undefined && tag !== null && tag !== "" ? String(tag) : groupFromPath(p),
+        operationId: op.operationId != null ? String(op.operationId) : null,
+        summary: summary ? String(summary) : null,
         deprecated: !!op.deprecated,
         requestSchema: contentLabel(op.requestBody?.content),
         responseSchema: ok ? contentLabel(op.responses[ok]?.content) : null,
@@ -393,7 +489,7 @@ export function operationDetail(spec, entry, { depth, maxBytes = 40_000 } = {}) 
 /** one schema by exact name, with nested schemas inlined */
 export function schemaDetail(spec, name, { depth, maxBytes = 40_000 } = {}) {
   const def = schemaDefs(spec)[name];
-  const build = (d) => ({ "x-schema": name, ...compact(resolve(spec, def, d, new Set([name]))) });
+  const build = (d) => ({ "x-schema": name, ...compact(resolve(spec, def, d, new Set([schemaRefKey(spec, name)]))) });
   return depth === undefined ? fit(build, 2, maxBytes) : build(depth);
 }
 
@@ -444,8 +540,8 @@ export function searchOperations(ops, query, { tag, limit = 25 } = {}) {
 }
 
 export const oneLine = (o) =>
-  `${o.method} ${o.path}` +
+  stripControl(`${o.method} ${o.path}`) +
   (o.requestSchema ? `  body:${o.requestSchema}` : "") +
   (o.responseSchema ? `  -> ${o.responseSchema}` : "") +
   (o.deprecated ? "  [deprecated]" : "") +
-  (o.summary ? `  # ${o.summary.split("\n")[0].trim().slice(0, 100)}` : "");
+  (o.summary ? `  # ${stripControl(o.summary.split("\n")[0]).trim().slice(0, 100)}` : "");

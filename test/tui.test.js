@@ -2,9 +2,9 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadSpec } from "../src/spec.js";
+import { loadSpec, prepare } from "../src/spec.js";
 import { createState, update, render, parseKeys, selected, paintLine } from "../src/tui.js";
-import { fit, width, wrap } from "../src/pretty.js";
+import { fit, width, wrap, strWidth } from "../src/pretty.js";
 
 const fx = (f) => path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", f);
 const state = async (f = "petstore-full-v3.yaml") => createState((await loadSpec(fx(f))).spec);
@@ -27,7 +27,7 @@ test("every frame is exactly the size of the terminal", async () => {
       type(st, keys);
       const lines = screen(st, cols, rows);
       assert.equal(lines.length, rows, `${cols}x${rows} after ${JSON.stringify(keys)}`);
-      for (const l of lines) assert.equal([...l].length, cols, `${cols}x${rows} after ${JSON.stringify(keys)}: "${l}"`);
+      for (const l of lines) assert.equal(strWidth(l), cols, `${cols}x${rows} after ${JSON.stringify(keys)}: "${l}"`);
     }
     type(st, "\x1b\x1b");
     update(st, { n: "ctrl+u" });
@@ -119,4 +119,57 @@ test("painting adds color but never changes the text", async () => {
   assert.equal(width(fit([["hello world"]], 5)), 5);
   assert.equal(fit([["hello world"]], 5)[0][0], "hell…");
   assert.deepEqual(wrap("one two three", 7), ["one two", "three"]);
+});
+
+test("wide characters (cjk, emoji) keep every frame exactly the terminal width", () => {
+  const spec = prepare({
+    openapi: "3.0.0",
+    info: { title: "用户服务 API 🚀", version: "1" },
+    paths: {
+      "/用户/{编号}": {
+        get: {
+          tags: ["用户管理"],
+          summary: "获取用户详情，包括姓名、地址和订单历史记录 ✅",
+          parameters: [{ name: "编号", in: "path", required: true, description: "用户编号", schema: { type: "string" } }],
+          responses: { 200: { description: "成功", content: { "application/json": { schema: { type: "object", properties: { 姓名: { type: "string", description: "全名" } } } } } } },
+        },
+      },
+    },
+  });
+  const st = createState(spec);
+  for (const keys of ["", "\r", "\x1b\x14"]) {
+    type(st, keys);
+    for (const [cols, rows] of [[120, 30], [80, 24], [45, 10], [101, 20]]) {
+      const lines = screen(st, cols, rows);
+      assert.equal(lines.length, rows);
+      for (const l of lines) assert.equal(strWidth(l), cols, `${cols}x${rows} after ${JSON.stringify(keys)}: "${l}"`);
+    }
+  }
+  assert.equal(strWidth("日本語abc"), 9);
+  assert.equal(strWidth("e\u0301"), 1, "combining accent takes no column");
+  assert.equal(width(fit([["日本語abc"]], 4)), 4, "a wide char that doesn't fit is padded, not split");
+  assert.equal(fit([["日本語abc"]], 4)[0][0], "日 …");
+  assert.deepEqual(wrap("用户 服务 接口", 5), ["用户", "服务", "接口"]);
+  assert.deepEqual(wrap("获取用户详情包括姓名地址", 10), ["获取用户详", "情包括姓名", "地址"], "cjk with no spaces wraps instead of being cut");
+  assert.equal(strWidth("✔️ done"), 7, "emoji-style marker makes it 2 columns");
+  assert.equal(strWidth("👨‍👩‍👧"), 2, "a joined emoji is one glyph");
+  assert.equal(strWidth("🇩🇪"), 2, "a flag pair is one glyph");
+  assert.equal(width(fit([["a✔️b👨‍👩‍👧c"]], 5)), 5);
+});
+
+test("control characters from the spec are stripped when painting", () => {
+  const spec = prepare({
+    openapi: "3.0.0",
+    info: { title: "t\u001b]0;pwned\u0007", version: "1" },
+    paths: { "/a": { get: { summary: "line\r\twith\u001b[2Jjunk", description: "x\r\ny", responses: { 200: { description: "ok\r" } } } } },
+  });
+  const st = createState(spec);
+  for (const keys of ["", "\r"]) {
+    type(st, keys);
+    for (const line of render(st, 100, 20)) {
+      const painted = paintLine(line).replace(/\u001b\[[0-9;]*m/g, "");
+      assert.ok(!/[\u0000-\u001f\u007f-\u009f]/.test(painted), JSON.stringify(painted));
+      assert.equal(strWidth(painted), 100);
+    }
+  }
 });

@@ -16,21 +16,27 @@ npm install -g @dinesh-katariya/swagger-lookup
 | --- | --- |
 | raw spec url | `https://petstore3.swagger.io/api/v3/openapi.json` |
 | local json or yaml file | `./openapi.yaml` |
-| swagger ui page | `https://your-api.com/swagger/index.html` |
+| swagger ui page | `https://petstore.swagger.io/` |
 
-a docs page is fine. swagger-lookup looks for the spec the page loads, including the usual asp.net, spring, fastapi, nestjs, go, and django paths. if it cannot find one, pass the raw `.json` or `.yaml` url instead.
+a docs page is fine. swagger-lookup looks for the spec the page loads, including the usual asp.net, spring, fastapi, nestjs, go, django, and petstore-style `swagger-initializer.js` layouts. if it cannot find one, pass the raw `.json` or `.yaml` url instead.
+
+do not paste a bare url into the shell. always put the command first:
+
+```bash
+npx @dinesh-katariya/swagger-lookup https://petstore3.swagger.io/api/v3/openapi.json
+```
 
 openapi 3.0, openapi 3.1, and swagger 2.0 all work. swagger 2.0 body and form parameters are turned into a request body so the rest of the tool can treat every spec the same way.
 
 a spec behind auth needs a header. either repeat `-H` or set an environment variable:
 
 ```bash
-npx @dinesh-katariya/swagger-lookup init https://your-api.com/openapi.json -H "Authorization: Bearer $TOKEN"
+npx @dinesh-katariya/swagger-lookup init https://your-api.example/openapi.json -H "Authorization: Bearer $TOKEN"
 ```
 
 ```bash
 export SWAGGER_LOOKUP_AUTH="Bearer $TOKEN"
-npx @dinesh-katariya/swagger-lookup search https://your-api.com/openapi.json orders
+npx @dinesh-katariya/swagger-lookup search https://your-api.example/openapi.json orders
 ```
 
 `SWAGGER_AUTH` is accepted as the same value when `SWAGGER_LOOKUP_AUTH` is unset. a header you pass with `-H` wins over the environment variable. put the token in your shell, not in a committed mcp config, if the spec is private.
@@ -50,10 +56,13 @@ npx @dinesh-katariya/swagger-lookup init https://petstore3.swagger.io/api/v3/ope
 
 a local file is written into that config as an absolute path. a url is kept as a url.
 
+if you pass `-H` or set `SWAGGER_LOOKUP_AUTH` when you run `init`, the printed config includes those headers with `<…>` placeholders instead of the real values: other headers become `-H "Name: <value>"` arguments, and the auth header becomes a `SWAGGER_LOOKUP_AUTH` env entry. fill them in yourself, so a token never lands in a file you commit.
+
 ## browse the spec in the terminal
 
 ```bash
 npx @dinesh-katariya/swagger-lookup https://petstore3.swagger.io/api/v3/openapi.json
+npx @dinesh-katariya/swagger-lookup https://petstore.swagger.io/
 ```
 
 this needs an interactive terminal. type to filter. a wide terminal shows the endpoint list on the left and a preview on the right. a narrow one shows the list only.
@@ -156,13 +165,13 @@ one mcp server reads one spec. add another server, with another name, for a seco
 ### claude code
 
 ```bash
-claude mcp add my-api -s user -- npx -y @dinesh-katariya/swagger-lookup mcp https://your-api.com/openapi.json
+claude mcp add petstore -s user -- npx -y @dinesh-katariya/swagger-lookup mcp https://petstore3.swagger.io/api/v3/openapi.json
 ```
 
 on windows the command is `cmd /c npx` instead of `npx`:
 
 ```bash
-claude mcp add my-api -s user -- cmd /c npx -y @dinesh-katariya/swagger-lookup mcp https://your-api.com/openapi.json
+claude mcp add petstore -s user -- cmd /c npx -y @dinesh-katariya/swagger-lookup mcp https://petstore3.swagger.io/api/v3/openapi.json
 ```
 
 ### cursor, vs code, and other mcp clients
@@ -174,7 +183,7 @@ claude mcp add my-api -s user -- cmd /c npx -y @dinesh-katariya/swagger-lookup m
   "mcpServers": {
     "my-api": {
       "command": "npx",
-      "args": ["-y", "@dinesh-katariya/swagger-lookup", "mcp", "https://your-api.com/openapi.json"]
+      "args": ["-y", "@dinesh-katariya/swagger-lookup", "mcp", "https://petstore3.swagger.io/api/v3/openapi.json"]
     }
   }
 }
@@ -185,7 +194,7 @@ on windows, `command` is `cmd` and `args` starts with `["/c", "npx", "-y", "@din
 to send an auth header from the config, add it after the spec url:
 
 ```json
-"args": ["-y", "@dinesh-katariya/swagger-lookup", "mcp", "https://your-api.com/openapi.json", "-H", "Authorization: Bearer <token>"]
+"args": ["-y", "@dinesh-katariya/swagger-lookup", "mcp", "https://your-api.example/openapi.json", "-H", "Authorization: Bearer <token>"]
 ```
 
 prefer an env var in the client's mcp config over pasting a long-lived token into a file you might commit.
@@ -205,7 +214,7 @@ prefer an env var in the client's mcp config over pasting a long-lived token int
 
 `get_schema` also ignores case and suggests similar names.
 
-if the spec url cannot be fetched when the server starts, it uses the last copy it saved and says the result is from cache. `reload_spec` tries again. a failed reload keeps the copy already in memory. the cache lives under the system temp directory and is only used by the mcp server. the cli commands fail instead of serving a stale file.
+if the spec url cannot be fetched when the server starts, it uses the last copy it saved and says the result is from cache. `reload_spec` tries again. a failed reload keeps the copy already in memory. the cache lives in a private per-user folder under the system temp directory and is only used by the mcp server. the cli commands fail instead of serving a stale file.
 
 stdout is the mcp protocol. if you run `swagger-lookup mcp` in a terminal by hand you will not see a prompt. that is expected. the client speaks to it over stdin.
 
@@ -229,7 +238,7 @@ a good question to a person then looks like: `POST /orders`, the spec says `201`
 use this when the agent cannot run an mcp server, or when you want api changes in git history.
 
 ```bash
-npx @dinesh-katariya/swagger-lookup sync https://your-api.com/openapi.json --out .api-docs
+npx @dinesh-katariya/swagger-lookup sync https://petstore3.swagger.io/api/v3/openapi.json --out .api-docs
 ```
 
 `--out` defaults to `.api-docs`. the folder looks like this:
@@ -240,23 +249,24 @@ npx @dinesh-katariya/swagger-lookup sync https://your-api.com/openapi.json --out
   .swagger-lookup
   endpoints/<tag>/_INDEX.md
   endpoints/<tag>/GET__pets_id.json
+  schemas/_INDEX.md
   schemas/<Name>.json
 ```
 
-`INDEX.md` has the title, source, base url, auth, and a link to each tag. each tag index is one line per endpoint, and that line points at a json file with params, body, and responses. schema names in those lines (`body:Pet`, `-> Pet[]`) match files in `schemas/`.
+`INDEX.md` has the title, source, base url, auth, and a link to each tag. each tag index is one line per endpoint, and that line points at a json file with params, body, and responses. schema names in those lines (`body:Pet`, `-> Pet[]`) match files in `schemas/`. `schemas/_INDEX.md` maps every schema name to its file, since names like `Paged<Cat>` are saved as `Paged_Cat.json`.
 
 filenames are ascii. `{id}` becomes `_id`. windows reserved names (`con`, `nul`, `com1`, and the rest) get a trailing `_`. two tags or schemas that would collide, including on a case-insensitive disk, get a numeric suffix.
 
 there is no timestamp in the output. run sync again after a backend deploy. if the api did not change, `git diff` is empty. if it did, the diff is the endpoints and schemas that moved.
 
-sync only deletes what it owns: `INDEX.md`, `endpoints/`, `schemas/`, and `.swagger-lookup`. if the output folder already has other files and no `.swagger-lookup` marker, sync stops. pass `--force` to write anyway. `--force` still does not delete those other files.
+sync only deletes what it owns: `INDEX.md`, `endpoints/`, `schemas/`, and `.swagger-lookup`. if the output folder already has other files and no `.swagger-lookup` marker, sync stops. pass `--force` to write anyway. `--force` still does not delete those other files, and it stops if the folder already has its own `INDEX.md`, `endpoints/` or `schemas/`.
 
 commit `.api-docs` if you want the agent and the diff. add this next to the mcp snippet, or instead of it:
 
 ```md
 ## backend api
 - before asking about a backend endpoint, read `.api-docs/INDEX.md`, then the tag `_INDEX.md`, then the endpoint json.
-- schema names in those files live in `.api-docs/schemas/<Name>.json`.
+- schema names in those files live in `.api-docs/schemas/` (see `.api-docs/schemas/_INDEX.md` for the file of each name).
 - after a backend deploy, run `npx @dinesh-katariya/swagger-lookup sync <spec> --out .api-docs` and read the diff.
 - only ask the backend team when the spec is missing something, is ambiguous, or looks wrong.
   write the question as: endpoint, what the spec says, what you expected, the question.
@@ -298,6 +308,7 @@ fetching a url waits at most 30 seconds and follows redirects.
 | `doesn't look like an openapi/swagger spec` | the file parsed, but it has no `openapi` or `swagger` field plus `paths`. |
 | `the browser needs an interactive terminal` | you ran the browser in a pipe or a non-tty. use `search`, `show`, or `schema`. |
 | `<folder> already has files that swagger-lookup didn't write` | pick another `--out` directory, or pass `--force`. |
+| `<folder> has its own INDEX.md, … which sync would replace` | the folder has files with the names sync writes. pick another `--out` directory. |
 | `no matches. try fewer words.` | drop a word, or run `api_overview` / open the browser and filter by tag. |
 
 set `NO_COLOR=1` to turn off ansi color in the cli and the browser.

@@ -8,7 +8,7 @@ Most backend answers are already in the spec — but a multi‑megabyte OpenAPI 
 - **MCP server** — six tools for Claude Code, Cursor, VS Code, and other MCP clients  
 - **Sync** — write small per-endpoint files into your repo for any agent that can read files  
 
-Supports OpenAPI 3.0 / 3.1 and Swagger 2.0. Pass a raw `.json` / `.yaml` URL, a local file, or a Swagger UI page (ASP.NET, Spring, FastAPI, NestJS, Go, Django layouts are discovered automatically).
+Supports OpenAPI 3.0 / 3.1 and Swagger 2.0. Pass a raw `.json` / `.yaml` URL, a local file, or a Swagger UI page (ASP.NET, Spring, FastAPI, NestJS, Go, Django, and Petstore-style `swagger-initializer.js` layouts are discovered automatically).
 
 **Needs Node.js 18.3+.** It only reads the spec; it never calls your API.
 
@@ -30,17 +30,20 @@ The installed command is `swagger-lookup`.
 
 ## Quick start
 
-Point it at your docs page or raw spec. `init` checks the spec and prints MCP config + an agent instruction snippet:
+Try it on the public Petstore (raw spec or the docs page both work):
 
 ```bash
-npx @dinesh-katariya/swagger-lookup init https://your-api.com/swagger/index.html
+npx @dinesh-katariya/swagger-lookup https://petstore3.swagger.io/api/v3/openapi.json
+npx @dinesh-katariya/swagger-lookup https://petstore.swagger.io/
 ```
 
-Browse it yourself in the terminal:
+`init` checks the spec and prints MCP config + an agent instruction snippet:
 
 ```bash
-npx @dinesh-katariya/swagger-lookup https://your-api.com/openapi.json
+npx @dinesh-katariya/swagger-lookup init https://petstore3.swagger.io/api/v3/openapi.json
 ```
+
+For your own API, pass its Swagger UI page or the raw `.json` / `.yaml` URL the same way.
 
 | Key | Action |
 | --- | --- |
@@ -57,7 +60,7 @@ npx @dinesh-katariya/swagger-lookup https://your-api.com/openapi.json
 ### 1. MCP server
 
 ```bash
-claude mcp add my-api -s user -- npx -y @dinesh-katariya/swagger-lookup mcp https://your-api.com/openapi.json
+claude mcp add petstore -s user -- npx -y @dinesh-katariya/swagger-lookup mcp https://petstore3.swagger.io/api/v3/openapi.json
 ```
 
 On Windows use `cmd /c npx` instead of `npx`. For Cursor / VS Code, run `init` and paste the printed `mcp.json` block.
@@ -73,11 +76,11 @@ On Windows use `cmd /c npx` instead of `npx`. For Cursor / VS Code, run `init` a
 
 Huge nested schemas come back as `{"$ref": "Name"}` so the agent can fetch them on demand.
 
-Add this to `CLAUDE.md` / `AGENTS.md`:
+Add this to `CLAUDE.md` / `AGENTS.md` (swap `petstore` for the name you used in `init`):
 
 ```md
 ## backend api
-- before asking anything about a backend endpoint, look it up with the my-api mcp tools:
+- before asking anything about a backend endpoint, look it up with the petstore mcp tools:
   api_overview, search_endpoints, get_endpoint, get_schema.
 - if the backend team says they deployed changes, call reload_spec first.
 - only ask the backend team when the spec is missing something, is ambiguous, or looks wrong.
@@ -87,7 +90,7 @@ Add this to `CLAUDE.md` / `AGENTS.md`:
 ### 2. Files in your repo
 
 ```bash
-npx @dinesh-katariya/swagger-lookup sync https://your-api.com/openapi.json --out .api-docs
+npx @dinesh-katariya/swagger-lookup sync https://petstore3.swagger.io/api/v3/openapi.json --out .api-docs
 ```
 
 ```text
@@ -103,10 +106,10 @@ Commit the folder. Re-sync after deploys — unchanged APIs produce an empty git
 ## Other commands
 
 ```bash
-npx @dinesh-katariya/swagger-lookup search <spec> pet status
-npx @dinesh-katariya/swagger-lookup show   <spec> POST /pets
-npx @dinesh-katariya/swagger-lookup schema <spec> Pet
-npx @dinesh-katariya/swagger-lookup audit  <spec>
+npx @dinesh-katariya/swagger-lookup search https://petstore3.swagger.io/api/v3/openapi.json pet status
+npx @dinesh-katariya/swagger-lookup show   https://petstore3.swagger.io/api/v3/openapi.json GET /pet/findByStatus
+npx @dinesh-katariya/swagger-lookup schema https://petstore3.swagger.io/api/v3/openapi.json Pet
+npx @dinesh-katariya/swagger-lookup audit  https://petstore3.swagger.io/api/v3/openapi.json
 ```
 
 `audit` reports documentation gaps (no description, missing error responses, auth without 401/403, and similar). Use `--json` for a full list to send to the backend team.
@@ -114,11 +117,11 @@ npx @dinesh-katariya/swagger-lookup audit  <spec>
 ## Auth for private specs
 
 ```bash
-npx @dinesh-katariya/swagger-lookup init https://your-api.com/openapi.json \
+npx @dinesh-katariya/swagger-lookup init https://your-api.example/openapi.json \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-Or set `SWAGGER_LOOKUP_AUTH` to the Authorization header value.
+Or set `SWAGGER_LOOKUP_AUTH` to the Authorization header value. Prefer env vars over committing tokens into MCP config.
 
 ## Options
 

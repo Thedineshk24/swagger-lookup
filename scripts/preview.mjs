@@ -1,5 +1,6 @@
 // renders real tui frames to an html page, to see the design without a terminal
 // usage: node scripts/preview.mjs > preview.html
+import { fileURLToPath } from "node:url";
 import { loadSpec } from "../src/spec.js";
 import { createState, update, render, parseKeys, paintLine } from "../src/tui.js";
 
@@ -37,7 +38,7 @@ function toHtml(ansi) {
 }
 
 async function frame(title, file, keys, cols, rows) {
-  const st = createState((await loadSpec(new URL(file, import.meta.url).pathname)).spec);
+  const st = createState((await loadSpec(fileURLToPath(new URL(file, import.meta.url)))).spec);
   for (const k of parseKeys(keys)) update(st, k);
   if (title.includes("copied")) st.toast = "copied GET /pet/findByStatus";
   const body = render(st, cols, rows).map((l) => toHtml(paintLine(l))).join("\n");

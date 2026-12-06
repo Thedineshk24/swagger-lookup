@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { loadSpec, listOperations, operationDetail, searchOperations, oneLine, resolve, schemaDefs, apiInfo } from "../src/spec.js";
+import { loadSpec, listOperations, operationDetail, searchOperations, oneLine, resolve, schemaDefs, apiInfo, prepare } from "../src/spec.js";
 import { sync } from "../src/sync.js";
 import { audit } from "../src/audit.js";
 
@@ -122,7 +122,8 @@ test("sync: no filename collisions, safe overwrite, stable output", async () => 
   assert.deepEqual(tags, ["Con_", "con__2", "upload"], "windows reserved names and case clashes are avoided");
   const files = (await fs.readdir(path.join(out, "endpoints", "Con_"))).sort();
   assert.deepEqual(files, ["GET__a_b.json", "GET__a_b_2.json", "_INDEX.md"]);
-  assert.deepEqual((await fs.readdir(path.join(out, "schemas"))).sort(), ["Cat.json", "Dog.json", "Paged_Cat.json", "Paged_Cat_2.json"]);
+  assert.deepEqual((await fs.readdir(path.join(out, "schemas"))).sort(), ["Cat.json", "Dog.json", "Paged_Cat.json", "Paged_Cat_2.json", "_INDEX.md"]);
+  assert.match(await fs.readFile(path.join(out, "schemas", "_INDEX.md"), "utf8"), /- Paged<Cat>  \[schemas\/Paged_Cat\.json\]/);
 
   // every file the index points at exists
   const index = await fs.readFile(path.join(out, "endpoints", "Con_", "_INDEX.md"), "utf8");
@@ -140,6 +141,20 @@ test("sync: no filename collisions, safe overwrite, stable output", async () => 
   await assert.rejects(sync(spec, mine, "edge"), /didn't write/);
   await sync(spec, mine, "edge", { force: true });
   assert.equal(await fs.readFile(path.join(mine, "keep.txt"), "utf8"), "x");
+
+  // --force never deletes a schemas/ (or INDEX.md, endpoints/) that sync didn't write
+  const theirs = path.join(dir, "theirs");
+  await fs.mkdir(path.join(theirs, "schemas"), { recursive: true });
+  await fs.writeFile(path.join(theirs, "schemas", "user.sql"), "x");
+  await assert.rejects(sync(spec, theirs, "edge", { force: true }), /has its own schemas/);
+  assert.equal(await fs.readFile(path.join(theirs, "schemas", "user.sql"), "utf8"), "x");
+
+  // ... in any letter case: macOS and windows disks treat Schemas/ and schemas/ as one folder
+  const cased = path.join(dir, "cased");
+  await fs.mkdir(path.join(cased, "Schemas"), { recursive: true });
+  await fs.writeFile(path.join(cased, "Schemas", "user.sql"), "x");
+  await assert.rejects(sync(spec, cased, "edge", { force: true }), /has its own Schemas/);
+  assert.equal(await fs.readFile(path.join(cased, "Schemas", "user.sql"), "utf8"), "x");
   await fs.rm(dir, { recursive: true });
 });
 
@@ -185,6 +200,28 @@ test("url loading: raw spec, yaml, swagger ui discovery, headers", async () => {
   } finally {
     await s.close();
   }
+
+  // petstore-style: url: definitionURL (variable); real links are absolute strings in the same file
+  const pet = await serve({
+    "/": { type: "text/html", body: `<html><script src="./swagger-initializer.js"></script></html>` },
+    "/swagger-initializer.js": {
+      type: "text/javascript",
+      body: (req) => {
+        const origin = `http://${req.headers.host}`;
+        return `const defaultDefinitionUrl = "https://other.example/v2/swagger.json";
+const ossServices = \`petstore3.example=https://petstore3.example/api/v3/openapi.json,${req.headers.host}=${origin}/v2/swagger.json\`;
+window.ui = SwaggerUIBundle({ url: definitionURL, dom_id: "#x" });`;
+      },
+    },
+    "/v2/swagger.json": { body: json },
+  });
+  try {
+    const hit = await loadSpec(`${pet.url}/`);
+    assert.equal(hit.source, `${pet.url}/v2/swagger.json`);
+    assert.equal(listOperations(hit.spec).length, 3);
+  } finally {
+    await pet.close();
+  }
   const none = await serve({ "/empty": { type: "text/html", body: "<html>hi</html>" } });
   try {
     await assert.rejects(loadSpec(`${none.url}/empty`), /no openapi\/swagger spec found/);
@@ -206,6 +243,77 @@ test("offline: falls back to the cached copy only when asked", async () => {
   assert.equal(listOperations(r.spec).length, 3);
 });
 
+test("offline: a cached swagger 2.0 spec keeps its parameter types", async () => {
+  const s = await serve({ "/v2.json": { body: await fs.readFile(fx("form-v2.json"), "utf8") } });
+  const url = `${s.url}/v2.json?t=${Date.now()}`;
+  const params = (spec) => operationDetail(spec, listOperations(spec)[0]).parameters;
+  const live = params((await loadSpec(url)).spec);
+  await new Promise((ok) => setTimeout(ok, 200));
+  await s.close();
+  const cached = await loadSpec(url, { cacheFallback: true });
+  assert.ok(cached.fromCache);
+  assert.deepEqual(params(cached.spec), live);
+  assert.equal(params(cached.spec).find((p) => p.name === "limit").schema.type, "integer");
+});
+
+test("a component and a schema with the same name are not mistaken for a cycle", () => {
+  const spec = prepare({
+    openapi: "3.0.0",
+    paths: {
+      "/x": {
+        get: {
+          responses: {
+            200: { description: "ok", headers: { RateLimit: { $ref: "#/components/headers/RateLimit" } } },
+          },
+        },
+      },
+    },
+    components: {
+      headers: { RateLimit: { schema: { $ref: "#/components/schemas/RateLimit" } } },
+      schemas: { RateLimit: { type: "object", properties: { remaining: { type: "integer" } } } },
+    },
+  });
+  const d = operationDetail(spec, listOperations(spec)[0], { depth: 3 });
+  assert.equal(d.responses["200"].headers.RateLimit.schema.properties.remaining.type, "integer");
+});
+
+test("discovery sends auth headers only to the docs page's own origin", async () => {
+  const json = await fs.readFile(fx("sample-aspnet.json"), "utf8");
+  const seen = { page: [], other: [] };
+  const other = await serve({ "/spec.json": { body: (req) => (seen.other.push(req.headers.authorization), json) } });
+  const page = await serve({
+    "/docs/": { type: "text/html", body: (req) => (seen.page.push(req.headers.authorization), `<script src="./swagger-initializer.js"></script>`) },
+    "/docs/swagger-initializer.js": {
+      type: "text/javascript",
+      body: (req) => (seen.page.push(req.headers.authorization), `SwaggerUIBundle({ url: "${other.url}/spec.json" })`),
+    },
+  });
+  try {
+    const hit = await loadSpec(`${page.url}/docs/`, { headers: { Authorization: "Bearer secret" } });
+    assert.equal(hit.source, `${other.url}/spec.json`);
+    assert.deepEqual(seen.other, [undefined], "the other host never gets the token");
+    assert.ok(seen.page.every((a) => a === "Bearer secret"), "the page's own origin still does");
+  } finally {
+    await page.close();
+    await other.close();
+  }
+});
+
+test("an unresolvable host gets a clear error that doesn't blame the url", async () => {
+  await assert.rejects(loadSpec("http://no-such-host.invalid/openapi.json"), /could not resolve the host.*network/);
+});
+
+test("non-string tags and summaries from yaml do not crash", () => {
+  const spec = prepare({
+    openapi: "3.0.0",
+    paths: { "/x": { get: { tags: [2024], summary: 42, responses: { 200: { description: "ok" } } } } },
+  });
+  const [o] = listOperations(spec);
+  assert.equal(o.tag, "2024");
+  assert.match(oneLine(o), /# 42/);
+  assert.equal(searchOperations([o], "", { tag: "2024" }).length, 1);
+});
+
 test("bad input gives a clear error", async () => {
   await assert.rejects(loadSpec("nope.json"), /file not found/);
   await assert.rejects(loadSpec(path.join(here, "..", "package.json")), /doesn't look like/);
@@ -221,6 +329,52 @@ test("cli: help, version, search --json, errors exit 1", async () => {
   assert.match((await run("node", [cli, "init", fx("petstore-v2.json"), "--name", "pets"])).stdout, /claude mcp add pets/);
   await assert.rejects(run("node", [cli, "show", fx("petstore-v2.json"), "PUT", "/pets"]), (e) => e.code === 1 && /available: GET, POST/.test(e.stderr));
   await assert.rejects(run("node", [cli, "nope", "x"]), (e) => e.code === 1);
+  await assert.rejects(run("node", [cli, "show", fx("petstore-v2.json"), "/"]), (e) => e.code === 1 && !/undefined/.test(e.stderr));
+
+  // a path with spaces is quoted in the printed shell commands
+  const dir = await tmp();
+  const spaced = path.join(dir, "my specs", "api.json");
+  await fs.mkdir(path.dirname(spaced));
+  await fs.copyFile(fx("petstore-v2.json"), spaced);
+  const initOut = (await run("node", [cli, "init", spaced])).stdout;
+  assert.ok(initOut.includes(`mcp '${spaced}'`) || initOut.includes(`mcp "${spaced}"`), initOut);
+  assert.ok(initOut.includes(JSON.stringify(spaced)), "mcp.json keeps the raw path");
+
+  // headers become placeholders in the printed config; the real values are never printed
+  const withAuth = (
+    await run("node", [cli, "init", fx("petstore-v2.json"), "-H", "X-Key: s3cret"], { env: { ...process.env, SWAGGER_LOOKUP_AUTH: "Bearer t0ken" } })
+  ).stdout;
+  assert.ok(!/s3cret|t0ken/.test(withAuth), "no secrets in the output");
+  assert.match(withAuth, /"X-Key: <value>"/);
+  assert.match(withAuth, /"SWAGGER_LOOKUP_AUTH": "<your Authorization header value>"/);
+  assert.match(withAuth, /-e 'SWAGGER_LOOKUP_AUTH=<your Authorization header value>'/);
+
+  // a posix path with a backslash is quoted, or the shell would eat the backslash
+  if (process.platform !== "win32") {
+    const dir2 = await tmp();
+    const slashed = path.join(dir2, "a\\b.json");
+    await fs.copyFile(fx("petstore-v2.json"), slashed);
+    assert.ok((await run("node", [cli, "init", slashed])).stdout.includes(`mcp '${slashed}'`));
+    await fs.rm(dir2, { recursive: true });
+  }
+
+  // control characters in spec text never reach the terminal
+  const dir3 = await tmp();
+  const evil = path.join(dir3, "evil.json");
+  await fs.writeFile(
+    evil,
+    JSON.stringify({
+      openapi: "3.0.0",
+      info: { title: "x\u001b]0;pwned\u0007", version: "1" },
+      paths: { "/a": { get: { summary: "hi\u001b]52;c;Zm9v\u0007\r", responses: { 200: { description: "ok" } } } } },
+    })
+  );
+  const searched = (await run("node", [cli, "search", evil, "a"])).stdout;
+  assert.match(searched, /# hi\]52;c;Zm9v/);
+  assert.ok(!/[\u0000-\u0009\u000b-\u001f\u007f]/.test(searched), JSON.stringify(searched));
+  assert.ok(!/\u001b/.test((await run("node", [cli, "audit", evil])).stdout));
+  await fs.rm(dir3, { recursive: true });
+  await fs.rm(dir, { recursive: true });
 });
 
 test("mcp server: every tool answers", async () => {

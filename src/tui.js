@@ -53,9 +53,10 @@ export function update(st, key) {
     const k = key.n || key.c;
     if (k === "escape" || k === "q" || k === "backspace" || k === "left") st.mode = "list";
     else if (k === "down" || k === "j") st.scroll++;
-    else if (k === "up" || k === "k") st.scroll--;
+    // clamp here too: several keys can arrive in one chunk before render clamps
+    else if (k === "up" || k === "k") st.scroll = Math.max(st.scroll - 1, 0);
     else if (k === "pagedown" || k === " ") st.scroll += st.page;
-    else if (k === "pageup") st.scroll -= st.page;
+    else if (k === "pageup") st.scroll = Math.max(st.scroll - st.page, 0);
     else if (k === "home" || k === "g") st.scroll = 0;
     else if (k === "end" || k === "G") st.scroll = Infinity;
     else if (k === "n" || k === "right") (st.sel = clamp(st.sel + 1, 0, last)), (st.scroll = 0);

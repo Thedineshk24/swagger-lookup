@@ -29,8 +29,16 @@ export async function sync(spec, outDir, source, { force = false } = {}) {
   try {
     existing = await fs.readdir(outDir);
   } catch {}
-  if (existing.length && !existing.includes(MARKER) && !force) {
+  // compare lowercased: macOS and windows disks treat Schemas/ and schemas/ as the same folder
+  const lower = existing.map((n) => n.toLowerCase());
+  const ours = lower.includes(MARKER);
+  if (existing.length && !ours && !force) {
     throw new Error(`${outDir} already has files that swagger-lookup didn't write. pick an empty folder, or pass --force.`);
+  }
+  // --force writes next to other files, but never deletes someone else's INDEX.md, endpoints/ or schemas/
+  const clash = ours ? [] : existing.filter((n) => OWNED.some((o) => o.toLowerCase() === n.toLowerCase()));
+  if (clash.length) {
+    throw new Error(`${outDir} has its own ${clash.join(", ")}, which sync would replace. pick another folder.`);
   }
   for (const name of OWNED) await fs.rm(path.join(outDir, name), { recursive: true, force: true });
   await fs.mkdir(path.join(outDir, "endpoints"), { recursive: true });
@@ -56,7 +64,7 @@ export async function sync(spec, outDir, source, { force = false } = {}) {
   }
 
   const defs = schemaDefs(spec);
-  const usedSchemas = new Set();
+  const usedSchemas = new Set(["_index"]);
   const schemaFiles = [];
   for (const name of Object.keys(defs)) {
     const file = unique(usedSchemas, slug(name)) + ".json";
@@ -66,6 +74,11 @@ export async function sync(spec, outDir, source, { force = false } = {}) {
       JSON.stringify(schemaDetail(spec, name), null, 2) + "\n"
     );
   }
+  // file names are slugged (Paged<Cat> -> Paged_Cat.json), so map the real names to files
+  await fs.writeFile(
+    path.join(outDir, "schemas", "_INDEX.md"),
+    ["# schemas", "", ...schemaFiles.map(({ name, file }) => `- ${name}  [schemas/${file}]`)].join("\n") + "\n"
+  );
 
   // no timestamp in here on purpose: a re-sync with no api changes gives an empty git diff
   const info = apiInfo(spec);
@@ -80,7 +93,7 @@ export async function sync(spec, outDir, source, { force = false } = {}) {
     `how to use:`,
     `- pick a tag below and read its _INDEX.md, or grep all of them: grep -ri "keyword" endpoints/*/_INDEX.md`,
     `- each endpoint line points to a json file with params, body and responses (schemas inlined)`,
-    `- "body:Name" and "-> Name" are schema names. full definitions are in schemas/<Name>.json`,
+    `- "body:Name" and "-> Name" are schema names. full definitions are in schemas/, listed by name in schemas/_INDEX.md`,
     ``,
     `## tags`,
     ``,

@@ -18,12 +18,16 @@ export async function startMcp(source, { headers, version = "0.0.0" } = {}) {
   await load();
 
   const text = (t) => ({ content: [{ type: "text", text: t }] });
+  // every lookup tool only reads the spec already in memory
+  const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
   const server = new McpServer({ name: "swagger-lookup", version });
 
-  server.tool(
+  server.registerTool(
     "api_overview",
-    "Start here. API title, base url, auth schemes, and every tag (controller) with its endpoint count.",
-    {},
+    {
+      description: "Start here. API title, base url, auth schemes, and every tag (controller) with its endpoint count.",
+      annotations: READ_ONLY,
+    },
     async () => {
       const info = apiInfo(spec);
       const counts = {};
@@ -43,13 +47,17 @@ export async function startMcp(source, { headers, version = "0.0.0" } = {}) {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "search_endpoints",
-    "Find endpoints by words from the path, tag, operationId, summary or schema names. Returns one line per endpoint: METHOD path body:RequestSchema -> ResponseSchema.",
     {
-      query: z.string().describe("a few words, e.g. 'article dashboard' or 'POST attendee'"),
-      tag: z.string().optional().describe("only search inside this tag"),
-      limit: z.number().int().min(1).max(100).optional(),
+      description:
+        "Find endpoints by words from the path, tag, operationId, summary or schema names. Returns one line per endpoint: METHOD path body:RequestSchema -> ResponseSchema.",
+      inputSchema: {
+        query: z.string().describe("a few words, e.g. 'article dashboard' or 'POST attendee'"),
+        tag: z.string().optional().describe("only search inside this tag"),
+        limit: z.number().int().min(1).max(100).optional(),
+      },
+      annotations: READ_ONLY,
     },
     async ({ query, tag, limit }) => {
       const hits = searchOperations(ops, query, { tag, limit: limit ?? 25 });
@@ -57,18 +65,25 @@ export async function startMcp(source, { headers, version = "0.0.0" } = {}) {
     }
   );
 
-  server.tool("list_endpoints", "List every endpoint in one tag (controller).", { tag: z.string() }, async ({ tag }) => {
-    const hits = ops.filter((o) => o.tag.toLowerCase() === tag.toLowerCase());
-    return text(hits.length ? hits.map(oneLine).join("\n") : `no tag "${tag}". use api_overview to see the tags.`);
-  });
+  server.registerTool(
+    "list_endpoints",
+    { description: "List every endpoint in one tag (controller).", inputSchema: { tag: z.string() }, annotations: READ_ONLY },
+    async ({ tag }) => {
+      const hits = ops.filter((o) => o.tag.toLowerCase() === tag.toLowerCase());
+      return text(hits.length ? hits.map(oneLine).join("\n") : `no tag "${tag}". use api_overview to see the tags.`);
+    }
+  );
 
-  server.tool(
+  server.registerTool(
     "get_endpoint",
-    "Full detail for one endpoint: parameters, request body and all responses, with schemas inlined.",
     {
-      method: z.string().describe("GET, POST, ..."),
-      path: z.string().describe("exact path from search_endpoints, e.g. /api/Article/{id}"),
-      depth: z.number().int().min(0).max(6).optional().describe("levels of nested schemas to inline. leave out to get as much as fits"),
+      description: "Full detail for one endpoint: parameters, request body and all responses, with schemas inlined.",
+      inputSchema: {
+        method: z.string().describe("GET, POST, ..."),
+        path: z.string().describe("exact path from search_endpoints, e.g. /api/Article/{id}"),
+        depth: z.number().int().min(0).max(6).optional().describe("levels of nested schemas to inline. leave out to get as much as fits"),
+      },
+      annotations: READ_ONLY,
     },
     async ({ method, path, depth }) => {
       const norm = (p) => p.toLowerCase().replace(/\/+$/, "");
@@ -85,10 +100,13 @@ export async function startMcp(source, { headers, version = "0.0.0" } = {}) {
     }
   );
 
-  server.tool(
+  server.registerTool(
     "get_schema",
-    "Definition of one schema / model by name, e.g. ArticleResponse.",
-    { name: z.string(), depth: z.number().int().min(0).max(6).optional() },
+    {
+      description: "Definition of one schema / model by name, e.g. ArticleResponse.",
+      inputSchema: { name: z.string(), depth: z.number().int().min(0).max(6).optional() },
+      annotations: READ_ONLY,
+    },
     async ({ name, depth }) => {
       const defs = schemaDefs(spec);
       const key = Object.keys(defs).find((k) => k.toLowerCase() === name.toLowerCase());
@@ -100,14 +118,22 @@ export async function startMcp(source, { headers, version = "0.0.0" } = {}) {
     }
   );
 
-  server.tool("reload_spec", "Fetch the spec again. Use after the backend team deploys changes.", {}, async () => {
-    try {
-      await load();
-      return text(`reloaded: ${ops.length} endpoints${stale ? " (from cache, the spec url was unreachable)" : ""}`);
-    } catch (err) {
-      return text(`reload failed, still using the previous copy: ${err.message}`);
+  server.registerTool(
+    "reload_spec",
+    {
+      description: "Fetch the spec again. Use after the backend team deploys changes.",
+      // reads the spec url again, but changes nothing anywhere
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async () => {
+      try {
+        await load();
+        return text(`reloaded: ${ops.length} endpoints${stale ? " (from cache, the spec url was unreachable)" : ""}`);
+      } catch (err) {
+        return text(`reload failed, still using the previous copy: ${err.message}`);
+      }
     }
-  });
+  );
 
   await server.connect(new StdioServerTransport());
 }

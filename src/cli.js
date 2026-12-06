@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
-import { loadSpec, listOperations, operationDetail, schemaDefs, schemaDetail, searchOperations, oneLine, apiInfo, isUrl } from "./spec.js";
+import { loadSpec, listOperations, operationDetail, schemaDefs, schemaDetail, searchOperations, oneLine, apiInfo, isUrl, stripControl } from "./spec.js";
 import { sync } from "./sync.js";
 import { audit } from "./audit.js";
 import { paint as paintSegs, endpointLines, schemaLines } from "./pretty.js";
@@ -49,11 +49,14 @@ ${c.bold("examples")}
   npx ${pkg.name} https://petstore3.swagger.io/api/v3/openapi.json
   npx ${pkg.name} init https://petstore3.swagger.io/api/v3/openapi.json
   npx ${pkg.name} search ./openapi.yaml pet status
-  npx ${pkg.name} sync https://api.example.com/swagger/index.html --out .api-docs
+  npx ${pkg.name} sync https://petstore3.swagger.io/api/v3/openapi.json --out .api-docs
 `;
 
+// spec text in the messages below is untrusted: no control characters reach the terminal
+const clean = (s) => stripControl(s ?? "", { keepNewlines: true });
+
 function fail(msg) {
-  console.error(`${c.red("error")} ${msg}`);
+  console.error(`${c.red("error")} ${clean(msg)}`);
   process.exit(1);
 }
 
@@ -105,7 +108,8 @@ for (const h of opt.header || []) {
   headers[h.slice(0, i).trim()] = h.slice(i + 1).trim();
 }
 const envAuth = process.env.SWAGGER_LOOKUP_AUTH || process.env.SWAGGER_AUTH;
-if (envAuth && !headers.Authorization) headers.Authorization = envAuth;
+// header names are case-insensitive: "-H authorization: x" must win too, not get merged with the env value
+if (envAuth && !Object.keys(headers).some((k) => k.toLowerCase() === "authorization")) headers.Authorization = envAuth;
 
 const int = (v, name) => {
   if (v === undefined) return undefined;
@@ -126,6 +130,11 @@ async function run() {
     return startMcp(source, { headers, version: pkg.version });
   }
 
+  // check before the (possibly slow) fetch, not after
+  if (cmd === "browse" && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+    fail(`the browser needs an interactive terminal. try: swagger-lookup search ${source} <words>`);
+  }
+
   const stopSpinner = spinner(`loading ${source}`);
   let spec, found;
   try {
@@ -133,12 +142,9 @@ async function run() {
   } finally {
     stopSpinner();
   }
-  if (found !== source && cmd !== "browse") console.error(c.dim(`found the spec at ${found}`));
+  if (found !== source && cmd !== "browse") console.error(c.dim(`found the spec at ${clean(found)}`));
 
   if (cmd === "browse") {
-    if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      fail(`the browser needs an interactive terminal. try: swagger-lookup search ${source} <words>`);
-    }
     const { runTui } = await import("./tui.js");
     return runTui(spec, { reload: async () => (await loadSpec(source, { headers })).spec });
   }
@@ -172,7 +178,7 @@ async function run() {
       fail(
         same.length
           ? `${p} has no ${method.toUpperCase()}. available: ${same.map((o) => o.method).join(", ")}`
-          : `no endpoint ${p}. try: swagger-lookup search ${source} ${p.split("/").filter(Boolean).pop()}`
+          : `no endpoint ${p}. try: swagger-lookup search ${source} ${p.split("/").filter(Boolean).pop() || "<words>"}`
       );
     }
     const detail = operationDetail(spec, hit, { depth: int(opt.depth, "depth") });
@@ -198,17 +204,17 @@ async function run() {
     const r = audit(spec);
     if (opt.json) return console.log(JSON.stringify(r, null, 2));
     const info = apiInfo(spec);
-    console.log(`${c.bold(info.title)} ${info.version}  ${c.dim(`${r.endpoints} endpoints`)}\n`);
+    console.log(`${c.bold(clean(info.title))} ${clean(info.version)}  ${c.dim(`${r.endpoints} endpoints`)}\n`);
     const pct = (n) => (r.endpoints ? Math.round((n / r.endpoints) * 100) : 0);
     for (const k of r.checks) {
       const mark = k.count === 0 ? c.green("✓") : pct(k.count) >= 50 ? c.red("✗") : c.yellow("!");
       console.log(`${mark} ${String(k.count).padStart(5)}  ${String(pct(k.count)).padStart(3)}%  ${k.label}`);
-      if (k.count && k.count <= 5) for (const e of k.endpoints) console.log(c.dim(`              ${e}`));
+      if (k.count && k.count <= 5) for (const e of k.endpoints) console.log(c.dim(`              ${clean(e)}`));
     }
     const worst = r.worstTags.filter((t) => t.issues);
     if (worst.length) {
       console.log(`\n${c.bold("tags with the most gaps")}`);
-      for (const t of worst) console.log(`  ${String(t.issues).padStart(5)}  ${t.tag} ${c.dim(`(${t.endpoints} endpoints)`)}`);
+      for (const t of worst) console.log(`  ${String(t.issues).padStart(5)}  ${clean(t.tag)} ${c.dim(`(${t.endpoints} endpoints)`)}`);
     }
     console.log(c.dim(`\n--json gives the full list of endpoints per check.`));
     return;
@@ -237,12 +243,13 @@ function spinner(text) {
 
 function colorLine(o) {
   const m = { GET: c.green, POST: c.yellow, PUT: c.cyan, PATCH: c.cyan, DELETE: c.red }[o.method] || c.dim;
+  const t = (s) => stripControl(s);
   return (
-    `${m(o.method.padEnd(6))} ${c.bold(o.path)}` +
-    (o.requestSchema ? c.dim(`  body:${o.requestSchema}`) : "") +
-    (o.responseSchema ? c.dim(`  -> ${o.responseSchema}`) : "") +
+    `${m(o.method.padEnd(6))} ${c.bold(t(o.path))}` +
+    (o.requestSchema ? c.dim(`  body:${t(o.requestSchema)}`) : "") +
+    (o.responseSchema ? c.dim(`  -> ${t(o.responseSchema)}`) : "") +
     (o.deprecated ? c.red("  [deprecated]") : "") +
-    (o.summary ? c.dim(`  # ${o.summary.split("\n")[0].trim().slice(0, 80)}`) : "")
+    (o.summary ? c.dim(`  # ${t(o.summary.split("\n")[0]).trim().slice(0, 80)}`) : "")
   );
 }
 
@@ -253,19 +260,37 @@ function init(spec, ops) {
   const target = isUrl(source) ? source : path.resolve(source);
   const win = process.platform === "win32";
   const npx = win ? ["cmd", "/c", "npx"] : ["npx"];
-  const argv = [...npx, "-y", pkg.name, "mcp", target];
-  const config = { mcpServers: { [name]: { command: argv[0], args: argv.slice(1) } } };
+  // a private spec needs its headers in the config too. print placeholders, never the real values:
+  // this output gets pasted into mcp.json files that end up in git
+  const authKey = Object.keys(headers).find((k) => k.toLowerCase() === "authorization");
+  const headerArgs = Object.keys(headers)
+    .filter((k) => k !== authKey)
+    .flatMap((k) => ["-H", `${k}: <value>`]);
+  const AUTH_PLACEHOLDER = "<your Authorization header value>";
+  const argv = [...npx, "-y", pkg.name, "mcp", target, ...headerArgs];
+  const config = {
+    mcpServers: {
+      [name]: { command: argv[0], args: argv.slice(1), ...(authKey && { env: { SWAGGER_LOOKUP_AUTH: AUTH_PLACEHOLDER } }) },
+    },
+  };
+  // the printed commands get pasted into a shell: quote paths with spaces, urls with & or ?, etc.
+  const q = (s) => {
+    // backslash is a path separator on windows but an escape character in posix shells
+    if ((win ? /^[\w@%+=:,./\\-]+$/ : /^[\w@%+=:,./-]+$/).test(s)) return s;
+    return win ? `"${s.replace(/"/g, '""')}"` : `'${s.replace(/'/g, `'\\''`)}'`;
+  };
+  const shell = (parts) => parts.map(q).join(" ");
 
-  console.log(`${c.green("✓")} ${c.bold(info.title)} ${info.version}  ${c.dim(`${ops.length} endpoints, ${info.specVersion}`)}
+  console.log(`${c.green("✓")} ${c.bold(clean(info.title))} ${clean(info.version)}  ${c.dim(`${ops.length} endpoints, ${clean(info.specVersion)}`)}
 
 ${c.bold("1. add the mcp server")}
 
 ${c.dim("claude code:")}
-  claude mcp add ${name} -s user -- ${argv.join(" ")}
+  claude mcp add ${name} -s user ${authKey ? shell(["-e", `SWAGGER_LOOKUP_AUTH=${AUTH_PLACEHOLDER}`]) + " " : ""}-- ${shell(argv)}
 
 ${c.dim("cursor, vs code, windsurf and others (mcp.json):")}
 ${JSON.stringify(config, null, 2).replace(/^/gm, "  ")}
-
+${authKey || headerArgs.length ? `\n${c.yellow("!")} replace the ${c.bold("<…>")} placeholders with your real header values. they are not printed on purpose,\n  so a token never ends up in a config file you commit.\n` : ""}
 ${c.bold("2. tell your agent to use it")} ${c.dim("(CLAUDE.md / AGENTS.md)")}
 
   ## backend api
@@ -276,6 +301,6 @@ ${c.bold("2. tell your agent to use it")} ${c.dim("(CLAUDE.md / AGENTS.md)")}
     write the question as: endpoint, what the spec says, what you expected, the question.
 
 ${c.bold("no mcp?")} write the spec into your repo instead, any agent can read it:
-  npx ${pkg.name} sync ${target} --out .api-docs
+  npx ${pkg.name} sync ${shell([target, ...headerArgs])} --out .api-docs
 `);
 }
