@@ -1,54 +1,48 @@
-# swagger-lookup
+# @dinesh-katariya/swagger-lookup
 
-let your coding agent look things up in a swagger / openapi spec, instead of asking the backend team.
+Let your coding agent look things up in a Swagger / OpenAPI spec, instead of asking the backend team.
 
-## why
+Most backend answers are already in the spec — but a multi‑megabyte OpenAPI file is too big to dump into an agent. This package makes the spec searchable so the agent loads **one endpoint or schema at a time**.
 
-our frontend and backend teams can't see each other's repos. the only thing we share is a swagger page.
+- **CLI** — search, show, audit, and an interactive terminal browser  
+- **MCP server** — six tools for Claude Code, Cursor, VS Code, and other MCP clients  
+- **Sync** — write small per-endpoint files into your repo for any agent that can read files  
 
-so every backend question went like this: my agent asks me. i paste it in teams. the backend dev pastes it to his agent. his agent answers. he pastes it back. i paste it to my agent.
+Supports OpenAPI 3.0 / 3.1 and Swagger 2.0. Pass a raw `.json` / `.yaml` URL, a local file, or a Swagger UI page (ASP.NET, Spring, FastAPI, NestJS, Go, Django layouts are discovered automatically).
 
-most of those answers were already in the swagger. but the spec is 2.8MB, far too big to hand to an agent.
+**Needs Node.js 18.3+.** It only reads the spec; it never calls your API.
 
-swagger-lookup makes the spec searchable. the agent finds the one endpoint it needs and reads only that.
+Repository: [github.com/Thedineshk24/swagger-lookup](https://github.com/Thedineshk24/swagger-lookup) · Full guide: [docs/usage.md](https://github.com/Thedineshk24/swagger-lookup/blob/main/docs/usage.md)
 
-## install
-
-needs node 18.3 or newer. no config file.
-
-```bash
-npx @dinesh-katariya/swagger-lookup --help
-```
-
-or install it:
+## Install
 
 ```bash
 npm install -g @dinesh-katariya/swagger-lookup
 ```
 
-## quick start
+Or run without installing:
+
+```bash
+npx @dinesh-katariya/swagger-lookup --help
+```
+
+The installed command is `swagger-lookup`.
+
+## Quick start
+
+Point it at your docs page or raw spec. `init` checks the spec and prints MCP config + an agent instruction snippet:
 
 ```bash
 npx @dinesh-katariya/swagger-lookup init https://your-api.com/swagger/index.html
 ```
 
-this checks the spec and prints the exact setup for your agent.
-
-you can pass:
-
-- a raw spec url or a local file, json or yaml
-- a swagger ui page url. the real spec is found automatically (asp.net, spring, fastapi, nestjs, go and django layouts)
-- openapi 3.0, 3.1 or swagger 2.0
-
-## browse it yourself
+Browse it yourself in the terminal:
 
 ```bash
 npx @dinesh-katariya/swagger-lookup https://your-api.com/openapi.json
 ```
 
-opens a full-screen browser in your terminal. type to filter endpoints, the right side previews the one you're on, enter opens it in full.
-
-| key | |
+| Key | Action |
 | --- | --- |
 | type | filter endpoints |
 | `↑` `↓` `pgup` `pgdn` | move |
@@ -56,58 +50,95 @@ opens a full-screen browser in your terminal. type to filter endpoints, the righ
 | `ctrl+t` | filter by tag |
 | `ctrl+y` | copy `METHOD /path` |
 | `ctrl+r` | reload the spec |
-| `esc` | clear the search, then quit |
+| `esc` | clear search, then quit |
 
-the full walkthrough, including every command, mcp setup, and the file sync, is in [docs/usage.md](docs/usage.md).
+## Give it to your agent
 
-## two ways to give it to your agent
-
-### mcp server
+### 1. MCP server
 
 ```bash
 claude mcp add my-api -s user -- npx -y @dinesh-katariya/swagger-lookup mcp https://your-api.com/openapi.json
 ```
 
-on windows use `cmd /c npx` in place of `npx`. for cursor, vs code and others, `init` prints the `mcp.json` block. setup for each client is in [docs/usage.md](docs/usage.md).
+On Windows use `cmd /c npx` instead of `npx`. For Cursor / VS Code, run `init` and paste the printed `mcp.json` block.
 
-the agent gets six tools: `api_overview`, `search_endpoints`, `list_endpoints`, `get_endpoint`, `get_schema`, `reload_spec`. responses stay small. huge nested schemas come back as `{"$ref": "Name"}` and the agent fetches them by name.
+| Tool | Purpose |
+| --- | --- |
+| `api_overview` | title, base URL, auth, tags with counts |
+| `search_endpoints` | find endpoints by words (one line each) |
+| `list_endpoints` | every endpoint in one tag |
+| `get_endpoint` | params, body, responses (schemas inlined, size-capped) |
+| `get_schema` | one model by name |
+| `reload_spec` | fetch again after a backend deploy |
 
-### files in your repo
+Huge nested schemas come back as `{"$ref": "Name"}` so the agent can fetch them on demand.
+
+Add this to `CLAUDE.md` / `AGENTS.md`:
+
+```md
+## backend api
+- before asking anything about a backend endpoint, look it up with the my-api mcp tools:
+  api_overview, search_endpoints, get_endpoint, get_schema.
+- if the backend team says they deployed changes, call reload_spec first.
+- only ask the backend team when the spec is missing something, is ambiguous, or looks wrong.
+  write the question as: endpoint, what the spec says, what you expected, the question.
+```
+
+### 2. Files in your repo
 
 ```bash
 npx @dinesh-katariya/swagger-lookup sync https://your-api.com/openapi.json --out .api-docs
 ```
 
-one small file per endpoint, plus an index. commit the folder and every backend change shows up as a git diff. works with any agent, no mcp needed.
-
-## commands
-
-```bash
-npx @dinesh-katariya/swagger-lookup search <spec> pet status        # find endpoints
-npx @dinesh-katariya/swagger-lookup show   <spec> POST /pets        # one endpoint, readable (--json for raw)
-npx @dinesh-katariya/swagger-lookup schema <spec> Pet               # one model
-npx @dinesh-katariya/swagger-lookup audit  <spec>                   # documentation gaps
+```text
+.api-docs/
+  INDEX.md
+  endpoints/<tag>/_INDEX.md
+  endpoints/<tag>/GET__pets_id.json
+  schemas/<Name>.json
 ```
 
-`audit` counts the things that make people ask questions: endpoints with no description, no error responses, errors that reuse the success schema, auth with no 401/403.
+Commit the folder. Re-sync after deploys — unchanged APIs produce an empty git diff.
 
-## limits
-
-- `$ref`s that point to other files or urls are not followed. bundle the spec first if you need them.
-- one spec per server. for several apis, add several servers with different names.
-- it reads the spec, it never calls your api.
-- it can only be as good as the spec. run `audit` to see how good that is.
-
-## contributing
-
-see [CONTRIBUTING.md](CONTRIBUTING.md).
+## Other commands
 
 ```bash
-npm install
-npm test
-npm run build
+npx @dinesh-katariya/swagger-lookup search <spec> pet status
+npx @dinesh-katariya/swagger-lookup show   <spec> POST /pets
+npx @dinesh-katariya/swagger-lookup schema <spec> Pet
+npx @dinesh-katariya/swagger-lookup audit  <spec>
 ```
 
-## license
+`audit` reports documentation gaps (no description, missing error responses, auth without 401/403, and similar). Use `--json` for a full list to send to the backend team.
+
+## Auth for private specs
+
+```bash
+npx @dinesh-katariya/swagger-lookup init https://your-api.com/openapi.json \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Or set `SWAGGER_LOOKUP_AUTH` to the Authorization header value.
+
+## Options
+
+| Option | |
+| --- | --- |
+| `--out <dir>` | sync output folder (default `.api-docs`) |
+| `--force` | sync into a folder that already has other files |
+| `--tag <name>` | search inside one tag |
+| `--limit <n>` | max search results (default 25) |
+| `--depth <n>` | nested schema inline depth for `show` / `schema` |
+| `--name <name>` | MCP server name used by `init` (default `api`) |
+| `--json` | machine-readable output |
+| `-H, --header "K: v"` | extra header when fetching the spec (repeatable) |
+
+## Limits
+
+- `$ref`s that point to other files or URLs are not followed (marked `external`). Bundle the spec first if you need them.
+- One spec per MCP server. For several APIs, add several servers with different names.
+- Results are only as good as the spec — run `audit` to see the gaps.
+
+## License
 
 [MIT](LICENSE)
