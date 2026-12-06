@@ -1,0 +1,62 @@
+openapi: 3.1.0
+info: { title: Edge Cases, version: "2" }
+security: [{ bearer: [] }]
+paths:
+  /a-b:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - { name: page, in: query, schema: { type: integer } }
+    get:
+      tags: [Con]
+      parameters:
+        - { name: page, in: query, required: true, description: overridden, schema: { type: integer } }
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                oneOf: [{ $ref: '#/components/schemas/Cat' }, { $ref: '#/components/schemas/Dog' }]
+  /a_b:
+    get:
+      tags: [Con]
+      responses:
+        '200': { $ref: '#/components/responses/Shared' }
+  /A_B:
+    get:
+      tags: [con]
+      deprecated: true
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: 'other-file.yaml#/Thing' }
+  /upload:
+    post:
+      requestBody: { $ref: '#/components/requestBodies/Upload' }
+      responses: { '204': { description: done } }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  parameters:
+    TenantId: { name: X-Tenant, in: header, required: true, schema: { type: string } }
+  responses:
+    Shared:
+      description: shared
+      content:
+        application/json:
+          schema:
+            type: [object, 'null']
+            properties:
+              pet: { $ref: '#/components/schemas/Cat', description: sibling kept }
+  requestBodies:
+    Upload:
+      content:
+        multipart/form-data:
+          schema: { type: object, properties: { file: { type: string, format: binary } } }
+  schemas:
+    Cat: { type: object, properties: { name: { type: [string, 'null'] }, friend: { $ref: '#/components/schemas/Dog' } } }
+    Dog: { type: object, properties: { owner: { $ref: '#/components/schemas/Cat' } } }
+    'Paged<Cat>': { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Cat' } } } }
+    'Paged_Cat': { type: object }

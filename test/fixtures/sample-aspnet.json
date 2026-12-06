@@ -1,0 +1,18 @@
+{"openapi":"3.0.1","info":{"title":"Doct.ContentCenter.Api","version":"1.0"},
+"paths":{
+"/api/Article/{id}":{"get":{"tags":["Article"],"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}],
+ "responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ArticleResponse"}}}},"404":{"description":"Not Found","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ArticleResponse"}}}}}}},
+"/api/Article/dashboard/overview":{"get":{"tags":["Article"],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/BooleanResponse"}}}}}}},
+"/api/Attendee/{id}":{"post":{"tags":["Attendee"],"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],
+ "requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PageRequest"}}}},
+ "responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/AttendeePagedResponse"}}}}}}}
+},
+"components":{"schemas":{
+"Article":{"type":"object","properties":{"id":{"type":"integer"},"title":{"type":"string","nullable":true},"fileType":{"$ref":"#/components/schemas/ArticleFileType"},"related":{"type":"array","items":{"$ref":"#/components/schemas/Article"}}}},
+"ArticleFileType":{"enum":[0,1,2],"type":"integer"},
+"ArticleResponse":{"type":"object","properties":{"success":{"type":"boolean"},"data":{"$ref":"#/components/schemas/Article"}}},
+"BooleanResponse":{"type":"object","properties":{"success":{"type":"boolean"},"data":{"type":"boolean"}}},
+"PageRequest":{"type":"object","properties":{"page":{"type":"integer"},"size":{"type":"integer"}}},
+"Attendee":{"type":"object","properties":{"name":{"type":"string"}}},
+"AttendeePagedResponse":{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Attendee"}},"total":{"type":"integer"}}}
+}}}

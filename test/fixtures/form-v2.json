@@ -1,0 +1,8 @@
+{"swagger":"2.0","info":{"title":"Forms","version":"1"},"host":"api.example.com","basePath":"/v1","schemes":["https"],
+"securityDefinitions":{"key":{"type":"apiKey","name":"X-Key","in":"header"}},
+"parameters":{"Limit":{"name":"limit","in":"query","type":"integer","maximum":100}},
+"responses":{"NotFound":{"description":"nope","schema":{"$ref":"#/definitions/Error"}}},
+"paths":{"/files/{id}":{"parameters":[{"name":"id","in":"path","required":true,"type":"string"}],
+ "post":{"tags":["Files"],"consumes":["multipart/form-data"],"parameters":[{"$ref":"#/parameters/Limit"},{"name":"file","in":"formData","type":"file","required":true},{"name":"note","in":"formData","type":"string"}],
+  "responses":{"200":{"description":"ok","schema":{"type":"array","items":{"$ref":"#/definitions/File"}}},"404":{"$ref":"#/responses/NotFound"}}}}},
+"definitions":{"File":{"type":"object","properties":{"id":{"type":"string"}}},"Error":{"type":"object","properties":{"message":{"type":"string"}}}}}

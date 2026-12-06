@@ -1,0 +1,451 @@
+// load an openapi / swagger spec and turn it into small, agent-friendly pieces
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { load as yamlLoad } from "js-yaml";
+
+const METHODS = ["get", "post", "put", "patch", "delete", "head", "options", "trace"];
+
+export const isUrl = (s) => /^https?:\/\//i.test(s);
+
+// ---------- loading ----------
+
+function parseText(text) {
+  const t = text.replace(/^﻿/, "").trim();
+  if (t.startsWith("{")) return JSON.parse(t);
+  return yamlLoad(t);
+}
+
+const looksLikeSpec = (d) =>
+  !!d && typeof d === "object" && (d.openapi || d.swagger) && d.paths && typeof d.paths === "object";
+
+async function fetchText(url, headers) {
+  const res = await fetch(url, {
+    headers: { accept: "application/json, application/yaml, text/yaml, */*", ...headers },
+    signal: AbortSignal.timeout(30_000),
+    redirect: "follow",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+
+async function tryParseUrl(url, headers) {
+  try {
+    return parseText(await fetchText(url, headers));
+  } catch {
+    return null;
+  }
+}
+
+// the places frameworks usually serve the raw spec from
+const COMMON_PATHS = [
+  "/swagger/v1/swagger.json", // asp.net (swashbuckle)
+  "/v3/api-docs", // spring (springdoc)
+  "/openapi.json", // fastapi
+  "/swagger.json",
+  "/v2/api-docs", // spring (springfox)
+  "/api-docs",
+  "/api-json", // nestjs
+  "/swagger/doc.json", // go (swag)
+  "/openapi.yaml",
+  "/api/openapi.json",
+  "/api/schema/", // django (drf-spectacular)
+];
+
+// given a swagger ui page, find the spec it loads
+async function discover(pageUrl, html, headers) {
+  const found = [];
+  const scan = (text) => {
+    for (const re of [/["']?(?:url|configUrl)["']?\s*:\s*["']([^"']+)["']/g, /\\"url\\"\s*:\s*\\"([^"\\]+)\\"/g]) {
+      for (const m of text.matchAll(re)) found.push(m[1]);
+    }
+  };
+  scan(html);
+  // newer swagger-ui keeps its config in a separate script
+  for (const m of html.matchAll(/<script[^>]+src=["']([^"']*(?:initializer|config)[^"']*)["']/gi)) {
+    try {
+      scan(await fetchText(new URL(m[1], pageUrl).href, headers));
+    } catch {}
+  }
+
+  const page = new URL(pageUrl);
+  const candidates = [
+    ...found.filter((c) => !/\.(js|css|png|svg|html?|ico)(\?|$)/i.test(c)).map((c) => new URL(c, pageUrl).href),
+    pageUrl.replace(/\/(index\.html?)?$/, "") + "-json", // nestjs: /api -> /api-json
+    ...COMMON_PATHS.map((p) => page.origin + p),
+  ];
+
+  const tried = new Set();
+  for (const url of candidates) {
+    if (tried.has(url) || tried.size >= 24) continue;
+    tried.add(url);
+    let doc = await tryParseUrl(url, headers);
+    // a swagger-config document that points at the real spec(s)
+    if (doc && !looksLikeSpec(doc) && typeof doc === "object") {
+      const next = doc.urls?.[0]?.url || doc.url;
+      if (next) {
+        const nextUrl = new URL(next, url).href;
+        doc = await tryParseUrl(nextUrl, headers);
+        if (looksLikeSpec(doc)) return { doc, url: nextUrl };
+      }
+      continue;
+    }
+    if (looksLikeSpec(doc)) return { doc, url };
+  }
+  return null;
+}
+
+const cacheFile = (source) =>
+  path.join(os.tmpdir(), "swagger-lookup", crypto.createHash("sha1").update(source).digest("hex") + ".json");
+
+/**
+ * load a spec from a url (raw spec or a swagger ui page) or a local json/yaml file.
+ * returns { spec, source, fromCache }. `source` is where the spec was really found.
+ */
+export async function loadSpec(source, { headers = {}, cacheFallback = false } = {}) {
+  let doc, resolved = source, fromCache = false;
+
+  if (isUrl(source)) {
+    try {
+      const text = await fetchText(source, headers);
+      try {
+        doc = parseText(text);
+      } catch {
+        doc = null;
+      }
+      if (!looksLikeSpec(doc)) {
+        const hit = await discover(source, text, headers);
+        if (!hit) {
+          throw new Error(
+            `no openapi/swagger spec found at ${source}. pass the raw spec url (ends in .json or .yaml) instead of the docs page.`
+          );
+        }
+        doc = hit.doc;
+        resolved = hit.url;
+      }
+      // remember the last good copy so the mcp server can start offline
+      const file = cacheFile(source);
+      fs.mkdir(path.dirname(file), { recursive: true })
+        .then(() => fs.writeFile(file, JSON.stringify({ resolved, doc })))
+        .catch(() => {});
+    } catch (err) {
+      if (!cacheFallback) throw new Error(`could not load ${source}: ${err.message}`);
+      try {
+        const cached = JSON.parse(await fs.readFile(cacheFile(source), "utf8"));
+        doc = cached.doc;
+        resolved = cached.resolved;
+        fromCache = true;
+      } catch {
+        throw new Error(`could not load ${source}: ${err.message} (and no cached copy)`);
+      }
+    }
+  } else {
+    let text;
+    try {
+      text = await fs.readFile(source, "utf8");
+    } catch {
+      throw new Error(`file not found: ${source}`);
+    }
+    try {
+      doc = parseText(text);
+    } catch (err) {
+      throw new Error(`${source} is not valid json or yaml: ${err.message}`);
+    }
+    if (!looksLikeSpec(doc)) throw new Error(`${source} doesn't look like an openapi/swagger spec (no "paths")`);
+  }
+
+  return { spec: prepare(doc), source: resolved, fromCache };
+}
+
+// ---------- normalizing ----------
+
+const refName = (ref) => decodeURIComponent(ref.split("/").pop());
+
+function lookupRef(spec, ref) {
+  if (!ref.startsWith("#/")) return undefined; // external file/url refs are not followed
+  return ref
+    .slice(2)
+    .split("/")
+    .reduce((o, k) => (o ? o[decodeURIComponent(k).replace(/~1/g, "/").replace(/~0/g, "~")] : undefined), spec);
+}
+
+// follow a top-level $ref one step (parameters, responses, request bodies)
+const deref = (spec, node) => (node && node.$ref ? lookupRef(spec, node.$ref) || node : node);
+
+const V2_SCHEMA_KEYS = ["type", "format", "items", "enum", "default", "minimum", "maximum", "minLength", "maxLength", "pattern", "collectionFormat"];
+
+/**
+ * make every operation look the same no matter the spec version:
+ * - path-level + operation-level parameters merged and de-referenced
+ * - swagger 2.0 body / formData parameters turned into requestBody
+ * - swagger 2.0 response schemas turned into content
+ */
+export function prepare(spec) {
+  if (spec["x-swagger-lookup-prepared"]) return spec;
+  const v2 = !!spec.swagger;
+
+  for (const item of Object.values(spec.paths || {})) {
+    if (!item || typeof item !== "object") continue;
+    const shared = (item.parameters || []).map((p) => deref(spec, p));
+
+    for (const method of METHODS) {
+      const op = item[method];
+      if (!op || typeof op !== "object") continue;
+
+      const own = (op.parameters || []).map((p) => deref(spec, p));
+      const key = (p) => `${p.in}:${p.name}`;
+      const ownKeys = new Set(own.map(key));
+      let params = [...shared.filter((p) => !ownKeys.has(key(p))), ...own];
+
+      if (v2) {
+        const consumes = op.consumes || spec.consumes || ["application/json"];
+        const produces = op.produces || spec.produces || ["application/json"];
+        const body = params.find((p) => p.in === "body");
+        const form = params.filter((p) => p.in === "formData");
+
+        if (body) {
+          op.requestBody = {
+            ...(body.description && { description: body.description }),
+            required: !!body.required,
+            content: { [consumes[0]]: { schema: body.schema || {} } },
+          };
+        } else if (form.length) {
+          const properties = {};
+          for (const p of form) {
+            const s = {};
+            for (const k of V2_SCHEMA_KEYS) if (p[k] !== undefined) s[k] = p[k];
+            if (s.type === "file") Object.assign(s, { type: "string", format: "binary" });
+            if (p.description) s.description = p.description;
+            properties[p.name] = s;
+          }
+          const required = form.filter((p) => p.required).map((p) => p.name);
+          const type =
+            consumes.find((c) => /multipart|urlencoded/.test(c)) ||
+            (form.some((p) => p.type === "file") ? "multipart/form-data" : "application/x-www-form-urlencoded");
+          op.requestBody = {
+            content: { [type]: { schema: { type: "object", properties, ...(required.length && { required }) } } },
+          };
+        }
+
+        params = params
+          .filter((p) => p.in !== "body" && p.in !== "formData")
+          .map((p) => {
+            const out = { name: p.name, in: p.in };
+            if (p.required) out.required = true;
+            if (p.description) out.description = p.description;
+            const s = {};
+            for (const k of V2_SCHEMA_KEYS) if (p[k] !== undefined) s[k] = p[k];
+            out.schema = s;
+            return out;
+          });
+
+        for (const [code, raw] of Object.entries(op.responses || {})) {
+          const r = { ...deref(spec, raw) };
+          if (r.schema) {
+            r.content = { [produces[0]]: { schema: r.schema } };
+            delete r.schema;
+          }
+          delete r.examples;
+          op.responses[code] = r;
+        }
+      } else {
+        if (op.requestBody) op.requestBody = deref(spec, op.requestBody);
+        for (const [code, raw] of Object.entries(op.responses || {})) op.responses[code] = deref(spec, raw);
+      }
+
+      op.parameters = params;
+    }
+  }
+
+  Object.defineProperty(spec, "x-swagger-lookup-prepared", { value: true, enumerable: false });
+  return spec;
+}
+
+// ---------- reading ----------
+
+/** inline $refs up to `depth` levels. stops on cycles. deeper refs stay as {"$ref": "Name"} */
+export function resolve(spec, node, depth = 3, seen = new Set()) {
+  if (Array.isArray(node)) return node.map((n) => resolve(spec, n, depth, seen));
+  if (!node || typeof node !== "object") return node;
+  if (typeof node.$ref === "string") {
+    const { $ref, ...siblings } = node;
+    if (!$ref.startsWith("#/")) return { $ref, external: true, ...siblings };
+    const name = refName($ref);
+    if (depth <= 0 || seen.has(name)) return { $ref: name, ...siblings };
+    const target = lookupRef(spec, $ref);
+    if (!target) return { $ref: name, unresolved: true, ...siblings };
+    const next = new Set(seen).add(name);
+    return { "x-schema": name, ...resolve(spec, target, depth - 1, next), ...resolve(spec, siblings, depth, seen) };
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(node)) out[k] = resolve(spec, v, depth, seen);
+  return out;
+}
+
+function schemaLabel(node) {
+  if (!node || typeof node !== "object") return null;
+  if (node.$ref) return refName(node.$ref);
+  if (node.type === "array" || node.items) {
+    const n = schemaLabel(node.items);
+    return n ? `${n}[]` : "array";
+  }
+  for (const k of ["allOf", "oneOf", "anyOf"]) {
+    if (Array.isArray(node[k]) && node[k].length) {
+      const names = [...new Set(node[k].map(schemaLabel).filter((n) => n && n !== "object" && n !== "null"))];
+      if (names.length) return names.slice(0, 3).join(k === "allOf" ? "&" : "|") + (names.length > 3 ? "|…" : "");
+    }
+  }
+  if (Array.isArray(node.type)) return node.type.filter((t) => t !== "null").join("|") || null;
+  if (node.format === "binary") return "binary";
+  return node.type || null;
+}
+
+function contentLabel(content) {
+  if (!content || typeof content !== "object") return null;
+  const types = Object.keys(content);
+  if (!types.length) return null;
+  const type = types.find((t) => t.includes("json")) || types[0];
+  const label = schemaLabel(content[type]?.schema);
+  if (label && label !== "object") return label;
+  if (type.includes("multipart")) return "multipart";
+  if (type.includes("urlencoded")) return "form";
+  if (type.includes("octet-stream")) return "binary";
+  return label || type;
+}
+
+// specs with no tags (stripe, many hand-written ones) get grouped by their first real path segment
+function groupFromPath(p) {
+  const seg = p.split("/").find((x) => x && !x.startsWith("{") && !/^(api|rest|v\d+(\.\d+)?)$/i.test(x));
+  return seg || "root";
+}
+
+/** one light entry per operation. full detail comes from operationDetail() */
+export function listOperations(spec) {
+  const ops = [];
+  for (const [p, item] of Object.entries(spec.paths || {})) {
+    if (!item || typeof item !== "object") continue;
+    for (const method of METHODS) {
+      const op = item[method];
+      if (!op || typeof op !== "object") continue;
+      const codes = Object.keys(op.responses || {});
+      const ok = codes.find((c) => /^2/.test(c)) || codes.find((c) => c === "default");
+      ops.push({
+        method: method.toUpperCase(),
+        path: p,
+        tag: op.tags?.[0] || groupFromPath(p),
+        operationId: op.operationId || null,
+        summary: op.summary || op.description || null,
+        deprecated: !!op.deprecated,
+        requestSchema: contentLabel(op.requestBody?.content),
+        responseSchema: ok ? contentLabel(op.responses[ok]?.content) : null,
+        params: (op.parameters || []).map((x) => (x.name ? `${x.name}:${x.in}${x.required ? "!" : ""}` : "?")),
+        op,
+      });
+    }
+  }
+  return ops;
+}
+
+function compact(node) {
+  if (Array.isArray(node)) return node.map(compact);
+  if (!node || typeof node !== "object") return node;
+  const out = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (v === undefined || v === null) continue;
+    if (k === "additionalProperties" && v === false) continue;
+    out[k] = compact(v);
+  }
+  return out;
+}
+
+const NOTE = 'some schemas are shown as {"$ref": "Name"} to keep this small. look them up by name.';
+
+// inline as deep as possible while staying under a size budget, so one endpoint never floods the agent's context
+function fit(build, maxDepth, maxBytes) {
+  for (let d = maxDepth; ; d--) {
+    const out = build(d);
+    if (d === 0 || JSON.stringify(out).length <= maxBytes) return d < maxDepth ? { ...out, "x-note": NOTE } : out;
+  }
+}
+
+/** full detail for one operation. pass `depth` to force how deep schemas are inlined. */
+export function operationDetail(spec, entry, { depth, maxBytes = 40_000 } = {}) {
+  const { op } = entry;
+  const security = op.security ?? spec.security;
+  const build = (d) =>
+    compact({
+      method: entry.method,
+      path: entry.path,
+      tag: entry.tag,
+      operationId: entry.operationId,
+      summary: op.summary,
+      description: op.description,
+      deprecated: op.deprecated || undefined,
+      security: security?.length ? security : undefined,
+      parameters: op.parameters?.length ? resolve(spec, op.parameters, d) : undefined,
+      requestBody: resolve(spec, op.requestBody, d),
+      responses: resolve(spec, op.responses, d),
+    });
+  return depth === undefined ? fit(build, 3, maxBytes) : build(depth);
+}
+
+/** one schema by exact name, with nested schemas inlined */
+export function schemaDetail(spec, name, { depth, maxBytes = 40_000 } = {}) {
+  const def = schemaDefs(spec)[name];
+  const build = (d) => ({ "x-schema": name, ...compact(resolve(spec, def, d, new Set([name]))) });
+  return depth === undefined ? fit(build, 2, maxBytes) : build(depth);
+}
+
+export const schemaDefs = (spec) => spec.components?.schemas || spec.definitions || {};
+
+export function apiInfo(spec) {
+  let servers = (spec.servers || []).map((s) => s.url).filter(Boolean);
+  if (!servers.length && spec.host) {
+    servers = [`${spec.schemes?.[0] || "https"}://${spec.host}${spec.basePath || ""}`];
+  }
+  const schemes = spec.components?.securitySchemes || spec.securityDefinitions || {};
+  return {
+    title: spec.info?.title || "api",
+    version: spec.info?.version || "",
+    specVersion: spec.openapi ? `openapi ${spec.openapi}` : `swagger ${spec.swagger}`,
+    servers,
+    auth: Object.entries(schemes).map(([name, s]) =>
+      [name, s.type, s.scheme, s.in && s.name ? `${s.name} in ${s.in}` : null].filter(Boolean).join(" ")
+    ),
+  };
+}
+
+export function searchOperations(ops, query, { tag, limit = 25 } = {}) {
+  const terms = (query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const pool = tag ? ops.filter((o) => o.tag.toLowerCase() === tag.toLowerCase()) : ops;
+  if (!terms.length) return pool.slice(0, limit);
+
+  const scored = pool.map((o) => {
+    const p = o.path.toLowerCase();
+    const hay = [o.method, p, o.tag, o.operationId, o.summary, o.requestSchema, o.responseSchema]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    let hits = 0, score = 0;
+    for (const t of terms) {
+      if (!hay.includes(t)) continue;
+      hits++;
+      score += p.includes(t) ? 3 : 1;
+      if (o.method.toLowerCase() === t) score += 1;
+    }
+    return { o, hits, score: score - p.length / 1000 };
+  });
+
+  // every word matching beats some words matching
+  const all = scored.filter((s) => s.hits === terms.length);
+  const pick = all.length ? all : scored.filter((s) => s.hits > 0);
+  return pick.sort((a, b) => b.hits - a.hits || b.score - a.score).slice(0, limit).map((s) => s.o);
+}
+
+export const oneLine = (o) =>
+  `${o.method} ${o.path}` +
+  (o.requestSchema ? `  body:${o.requestSchema}` : "") +
+  (o.responseSchema ? `  -> ${o.responseSchema}` : "") +
+  (o.deprecated ? "  [deprecated]" : "") +
+  (o.summary ? `  # ${o.summary.split("\n")[0].trim().slice(0, 100)}` : "");
