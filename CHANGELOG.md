@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+- Include `CHANGELOG.md` in the published package
+- Republish with a normal `npm publish` so the npmjs.com package page shows the real README instead of the `0.0.0-stage` holding placeholder left by staged publishing
+
 ## 0.2.2
 
 Hardening, safer discovery, and examples that actually run.
