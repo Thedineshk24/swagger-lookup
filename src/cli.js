@@ -46,10 +46,10 @@ ${c.bold("options")}
   -v, --version
 
 ${c.bold("examples")}
-  npx swagger-lookup https://petstore3.swagger.io/api/v3/openapi.json
-  npx swagger-lookup init https://petstore3.swagger.io/api/v3/openapi.json
-  npx swagger-lookup search ./openapi.yaml pet status
-  npx swagger-lookup sync https://api.example.com/swagger/index.html --out .api-docs
+  npx ${pkg.name} https://petstore3.swagger.io/api/v3/openapi.json
+  npx ${pkg.name} init https://petstore3.swagger.io/api/v3/openapi.json
+  npx ${pkg.name} search ./openapi.yaml pet status
+  npx ${pkg.name} sync https://api.example.com/swagger/index.html --out .api-docs
 `;
 
 function fail(msg) {
@@ -253,7 +253,7 @@ function init(spec, ops) {
   const target = isUrl(source) ? source : path.resolve(source);
   const win = process.platform === "win32";
   const npx = win ? ["cmd", "/c", "npx"] : ["npx"];
-  const argv = [...npx, "-y", "swagger-lookup", "mcp", target];
+  const argv = [...npx, "-y", pkg.name, "mcp", target];
   const config = { mcpServers: { [name]: { command: argv[0], args: argv.slice(1) } } };
 
   console.log(`${c.green("✓")} ${c.bold(info.title)} ${info.version}  ${c.dim(`${ops.length} endpoints, ${info.specVersion}`)}
@@ -276,6 +276,6 @@ ${c.bold("2. tell your agent to use it")} ${c.dim("(CLAUDE.md / AGENTS.md)")}
     write the question as: endpoint, what the spec says, what you expected, the question.
 
 ${c.bold("no mcp?")} write the spec into your repo instead, any agent can read it:
-  npx swagger-lookup sync ${target} --out .api-docs
+  npx ${pkg.name} sync ${target} --out .api-docs
 `);
 }

@@ -17,19 +17,19 @@ swagger-lookup makes the spec searchable. the agent finds the one endpoint it ne
 needs node 18.3 or newer. no config file.
 
 ```bash
-npx swagger-lookup --help
+npx @dinesh-katariya/swagger-lookup --help
 ```
 
 or install it:
 
 ```bash
-npm install -g swagger-lookup
+npm install -g @dinesh-katariya/swagger-lookup
 ```
 
 ## quick start
 
 ```bash
-npx swagger-lookup init https://your-api.com/swagger/index.html
+npx @dinesh-katariya/swagger-lookup init https://your-api.com/swagger/index.html
 ```
 
 this checks the spec and prints the exact setup for your agent.
@@ -43,7 +43,7 @@ you can pass:
 ## browse it yourself
 
 ```bash
-npx swagger-lookup https://your-api.com/openapi.json
+npx @dinesh-katariya/swagger-lookup https://your-api.com/openapi.json
 ```
 
 opens a full-screen browser in your terminal. type to filter endpoints, the right side previews the one you're on, enter opens it in full.
@@ -65,7 +65,7 @@ the full walkthrough, including every command, mcp setup, and the file sync, is 
 ### mcp server
 
 ```bash
-claude mcp add my-api -s user -- npx -y swagger-lookup mcp https://your-api.com/openapi.json
+claude mcp add my-api -s user -- npx -y @dinesh-katariya/swagger-lookup mcp https://your-api.com/openapi.json
 ```
 
 on windows use `cmd /c npx` in place of `npx`. for cursor, vs code and others, `init` prints the `mcp.json` block. setup for each client is in [docs/usage.md](docs/usage.md).
@@ -75,7 +75,7 @@ the agent gets six tools: `api_overview`, `search_endpoints`, `list_endpoints`, 
 ### files in your repo
 
 ```bash
-npx swagger-lookup sync https://your-api.com/openapi.json --out .api-docs
+npx @dinesh-katariya/swagger-lookup sync https://your-api.com/openapi.json --out .api-docs
 ```
 
 one small file per endpoint, plus an index. commit the folder and every backend change shows up as a git diff. works with any agent, no mcp needed.
@@ -83,10 +83,10 @@ one small file per endpoint, plus an index. commit the folder and every backend 
 ## commands
 
 ```bash
-npx swagger-lookup search <spec> pet status        # find endpoints
-npx swagger-lookup show   <spec> POST /pets        # one endpoint, readable (--json for raw)
-npx swagger-lookup schema <spec> Pet               # one model
-npx swagger-lookup audit  <spec>                   # documentation gaps
+npx @dinesh-katariya/swagger-lookup search <spec> pet status        # find endpoints
+npx @dinesh-katariya/swagger-lookup show   <spec> POST /pets        # one endpoint, readable (--json for raw)
+npx @dinesh-katariya/swagger-lookup schema <spec> Pet               # one model
+npx @dinesh-katariya/swagger-lookup audit  <spec>                   # documentation gaps
 ```
 
 `audit` counts the things that make people ask questions: endpoints with no description, no error responses, errors that reuse the success schema, auth with no 401/403.

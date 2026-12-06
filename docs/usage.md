@@ -5,7 +5,7 @@ swagger-lookup reads one openapi or swagger spec and lets you, or a coding agent
 you need node 18.3 or newer. every example below works with `npx`, so you do not have to install it first. if you want the `swagger-lookup` command on your path:
 
 ```bash
-npm install -g swagger-lookup
+npm install -g @dinesh-katariya/swagger-lookup
 ```
 
 ## point it at a spec
@@ -25,12 +25,12 @@ openapi 3.0, openapi 3.1, and swagger 2.0 all work. swagger 2.0 body and form pa
 a spec behind auth needs a header. either repeat `-H` or set an environment variable:
 
 ```bash
-npx swagger-lookup init https://your-api.com/openapi.json -H "Authorization: Bearer $TOKEN"
+npx @dinesh-katariya/swagger-lookup init https://your-api.com/openapi.json -H "Authorization: Bearer $TOKEN"
 ```
 
 ```bash
 export SWAGGER_LOOKUP_AUTH="Bearer $TOKEN"
-npx swagger-lookup search https://your-api.com/openapi.json orders
+npx @dinesh-katariya/swagger-lookup search https://your-api.com/openapi.json orders
 ```
 
 `SWAGGER_AUTH` is accepted as the same value when `SWAGGER_LOOKUP_AUTH` is unset. a header you pass with `-H` wins over the environment variable. put the token in your shell, not in a committed mcp config, if the spec is private.
@@ -38,7 +38,7 @@ npx swagger-lookup search https://your-api.com/openapi.json orders
 ## check the spec and print agent setup
 
 ```bash
-npx swagger-lookup init https://petstore3.swagger.io/api/v3/openapi.json
+npx @dinesh-katariya/swagger-lookup init https://petstore3.swagger.io/api/v3/openapi.json
 ```
 
 `init` loads the spec, prints how many endpoints it found, and prints two things you can paste:
@@ -53,7 +53,7 @@ a local file is written into that config as an absolute path. a url is kept as a
 ## browse the spec in the terminal
 
 ```bash
-npx swagger-lookup https://petstore3.swagger.io/api/v3/openapi.json
+npx @dinesh-katariya/swagger-lookup https://petstore3.swagger.io/api/v3/openapi.json
 ```
 
 this needs an interactive terminal. type to filter. a wide terminal shows the endpoint list on the left and a preview on the right. a narrow one shows the list only.
@@ -91,9 +91,9 @@ these commands print for a person when stdout is a terminal, and json when it is
 ### search
 
 ```bash
-npx swagger-lookup search ./openapi.yaml pet status
-npx swagger-lookup search ./openapi.yaml pet --tag store --limit 10
-npx swagger-lookup search ./openapi.yaml pet status --json
+npx @dinesh-katariya/swagger-lookup search ./openapi.yaml pet status
+npx @dinesh-katariya/swagger-lookup search ./openapi.yaml pet --tag store --limit 10
+npx @dinesh-katariya/swagger-lookup search ./openapi.yaml pet status --json
 ```
 
 each hit is one line:
@@ -109,10 +109,10 @@ with no words, `search` prints the first `--limit` endpoints (still narrowed by 
 ### show one endpoint
 
 ```bash
-npx swagger-lookup show ./openapi.yaml POST /pets
-npx swagger-lookup show ./openapi.yaml /pets/{id}
-npx swagger-lookup show ./openapi.yaml GET /pets/{id} --json
-npx swagger-lookup show ./openapi.yaml GET /pets/{id} --depth 1
+npx @dinesh-katariya/swagger-lookup show ./openapi.yaml POST /pets
+npx @dinesh-katariya/swagger-lookup show ./openapi.yaml /pets/{id}
+npx @dinesh-katariya/swagger-lookup show ./openapi.yaml GET /pets/{id} --json
+npx @dinesh-katariya/swagger-lookup show ./openapi.yaml GET /pets/{id} --depth 1
 ```
 
 the method is optional when you pass a path. if several methods share that path, you get the first one and the error text lists the others when the method you asked for does not exist.
@@ -122,8 +122,8 @@ the readable view shows the summary, auth, parameters, request body, and each re
 ### show one schema
 
 ```bash
-npx swagger-lookup schema ./openapi.yaml Pet
-npx swagger-lookup schema ./openapi.yaml pet --json
+npx @dinesh-katariya/swagger-lookup schema ./openapi.yaml Pet
+npx @dinesh-katariya/swagger-lookup schema ./openapi.yaml pet --json
 ```
 
 the name match ignores case. if nothing matches, the error lists similar names. `--depth` works the same way as on `show`.
@@ -131,8 +131,8 @@ the name match ignores case. if nothing matches, the error lists similar names. 
 ### audit the spec
 
 ```bash
-npx swagger-lookup audit ./openapi.yaml
-npx swagger-lookup audit ./openapi.yaml --json
+npx @dinesh-katariya/swagger-lookup audit ./openapi.yaml
+npx @dinesh-katariya/swagger-lookup audit ./openapi.yaml --json
 ```
 
 `audit` is the list you hand the backend team. it counts:
@@ -156,13 +156,13 @@ one mcp server reads one spec. add another server, with another name, for a seco
 ### claude code
 
 ```bash
-claude mcp add my-api -s user -- npx -y swagger-lookup mcp https://your-api.com/openapi.json
+claude mcp add my-api -s user -- npx -y @dinesh-katariya/swagger-lookup mcp https://your-api.com/openapi.json
 ```
 
 on windows the command is `cmd /c npx` instead of `npx`:
 
 ```bash
-claude mcp add my-api -s user -- cmd /c npx -y swagger-lookup mcp https://your-api.com/openapi.json
+claude mcp add my-api -s user -- cmd /c npx -y @dinesh-katariya/swagger-lookup mcp https://your-api.com/openapi.json
 ```
 
 ### cursor, vs code, and other mcp clients
@@ -174,18 +174,18 @@ claude mcp add my-api -s user -- cmd /c npx -y swagger-lookup mcp https://your-a
   "mcpServers": {
     "my-api": {
       "command": "npx",
-      "args": ["-y", "swagger-lookup", "mcp", "https://your-api.com/openapi.json"]
+      "args": ["-y", "@dinesh-katariya/swagger-lookup", "mcp", "https://your-api.com/openapi.json"]
     }
   }
 }
 ```
 
-on windows, `command` is `cmd` and `args` starts with `["/c", "npx", "-y", "swagger-lookup", "mcp", "<spec>"]`.
+on windows, `command` is `cmd` and `args` starts with `["/c", "npx", "-y", "@dinesh-katariya/swagger-lookup", "mcp", "<spec>"]`.
 
 to send an auth header from the config, add it after the spec url:
 
 ```json
-"args": ["-y", "swagger-lookup", "mcp", "https://your-api.com/openapi.json", "-H", "Authorization: Bearer <token>"]
+"args": ["-y", "@dinesh-katariya/swagger-lookup", "mcp", "https://your-api.com/openapi.json", "-H", "Authorization: Bearer <token>"]
 ```
 
 prefer an env var in the client's mcp config over pasting a long-lived token into a file you might commit.
@@ -229,7 +229,7 @@ a good question to a person then looks like: `POST /orders`, the spec says `201`
 use this when the agent cannot run an mcp server, or when you want api changes in git history.
 
 ```bash
-npx swagger-lookup sync https://your-api.com/openapi.json --out .api-docs
+npx @dinesh-katariya/swagger-lookup sync https://your-api.com/openapi.json --out .api-docs
 ```
 
 `--out` defaults to `.api-docs`. the folder looks like this:
@@ -257,7 +257,7 @@ commit `.api-docs` if you want the agent and the diff. add this next to the mcp 
 ## backend api
 - before asking about a backend endpoint, read `.api-docs/INDEX.md`, then the tag `_INDEX.md`, then the endpoint json.
 - schema names in those files live in `.api-docs/schemas/<Name>.json`.
-- after a backend deploy, run `npx swagger-lookup sync <spec> --out .api-docs` and read the diff.
+- after a backend deploy, run `npx @dinesh-katariya/swagger-lookup sync <spec> --out .api-docs` and read the diff.
 - only ask the backend team when the spec is missing something, is ambiguous, or looks wrong.
   write the question as: endpoint, what the spec says, what you expected, the question.
 ```

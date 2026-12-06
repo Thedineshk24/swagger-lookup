@@ -63,5 +63,5 @@ h2{font-size:13px;font-weight:500;margin:26px 0 8px;color:#8b949e}
 .dots{padding:10px 12px 2px}.dots i{display:inline-block;width:11px;height:11px;border-radius:50%;background:#30363d;margin-right:7px}
 pre{margin:0;padding:8px 14px 14px;font:13px/1.45 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:${FG};overflow-x:auto}
 </style>
-<h1>swagger-lookup terminal ui</h1><p>these are real frames from the tui code, rendered to html. run <code>npx swagger-lookup &lt;spec&gt;</code> to open it.</p>
+<h1>swagger-lookup terminal ui</h1><p>these are real frames from the tui code, rendered to html. run <code>npx @dinesh-katariya/swagger-lookup &lt;spec&gt;</code> to open it.</p>
 ${frames.join("\n")}`);
