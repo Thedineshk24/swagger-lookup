@@ -181,7 +181,7 @@ claude mcp add petstore -s user -- cmd /c npx -y @dinesh-katariya/swagger-lookup
 ```json
 {
   "mcpServers": {
-    "my-api": {
+    "petstore": {
       "command": "npx",
       "args": ["-y", "@dinesh-katariya/swagger-lookup", "mcp", "https://petstore3.swagger.io/api/v3/openapi.json"]
     }
@@ -224,7 +224,7 @@ add this to `CLAUDE.md` or `AGENTS.md`. `init` prints the same text with your se
 
 ```md
 ## backend api
-- before asking anything about a backend endpoint, look it up with the my-api mcp tools:
+- before asking anything about a backend endpoint, look it up with the petstore mcp tools:
   api_overview, search_endpoints, get_endpoint, get_schema.
 - if the backend team says they deployed changes, call reload_spec first.
 - only ask the backend team when the spec is missing something, is ambiguous, or looks wrong.
