@@ -8,14 +8,17 @@
   },
   "files": [
     "src",
+    "docs",
     "README.md",
+    "CONTRIBUTING.md",
     "LICENSE"
   ],
   "engines": {
     "node": ">=18.3"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "prepublishOnly": "npm test"
   },
   "keywords": [
     "openapi",
@@ -29,6 +32,15 @@
     "cli"
   ],
   "license": "MIT",
+  "author": "Dinesh Katariya (https://github.com/Thedineshk24)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Thedineshk24/swagger-lookup.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Thedineshk24/swagger-lookup/issues"
+  },
+  "homepage": "https://github.com/Thedineshk24/swagger-lookup#readme",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "js-yaml": "^5.5.0",
