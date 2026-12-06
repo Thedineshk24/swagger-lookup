@@ -35,7 +35,14 @@
     "cli"
   ],
   "license": "MIT",
-  "author": "Dinesh Katariya (https://github.com/Thedineshk24)",
+  "author": {
+    "name": "Dinesh Katariya",
+    "url": "https://www.npmjs.com/~dinesh-katariya"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Thedineshk24/swagger-lookup.git"
